@@ -9,9 +9,10 @@ import {
     SOURCEMAPS_API_SUBDOMAIN,
     getIntakeUrl,
 } from '@dd/error-tracking-plugin/sourcemaps/sender';
+import { decompressBody } from '@dd/tests/_jest/helpers/compression';
 import nock from 'nock';
 import { Readable } from 'stream';
-import { createGzip } from 'zlib';
+import zlib, { createGzip } from 'zlib';
 
 const API_PATH = `/${SOURCEMAPS_API_PATH}`;
 const API_URL = `https://${SOURCEMAPS_API_SUBDOMAIN}.${DEFAULT_SITE}`;
@@ -514,14 +515,14 @@ describe('Request Helpers', () => {
                     zip,
                 });
 
-                expect(headers['Content-Encoding']).toBe(zip ? 'gzip' : 'multipart/form-data');
+                const encoding = typeof zlib.createZstdCompress === 'function' ? 'zstd' : 'br';
+                expect(headers['Content-Encoding']).toBe(zip ? encoding : 'multipart/form-data');
                 expect(headers['DD-EVP-ORIGIN']).toBe('rspack-build-plugin_sourcemaps');
                 expect(Number(headers['Content-Length'])).toBeGreaterThan(0);
 
                 const bytes = new Uint8Array(await new Response(data).arrayBuffer());
                 expect(String(bytes.byteLength)).toBe(headers['Content-Length']);
-                const body = new Blob([bytes]).stream();
-                const decodedBody = zip ? body.pipeThrough(new DecompressionStream('gzip')) : body;
+                const decodedBody = decompressBody(bytes, headers['Content-Encoding']);
                 const form = await new Response(decodedBody, {
                     headers: { 'Content-Type': headers['content-type'] },
                 }).formData();
