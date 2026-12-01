@@ -1,7 +1,6 @@
 // Unless explicitly stated otherwise all files in this repository are licensed under the MIT License.
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
-
 import type { ParserPlugin } from '@babel/parser';
 import type _traverse from '@babel/traverse';
 import type * as BabelTypes from '@babel/types';
@@ -10,11 +9,11 @@ import type MagicStringType from 'magic-string';
 import type { SourceMap } from 'magic-string';
 
 import { LIVE_DEBUGGER_THROW_FUNCTION, SKIP_INSTRUMENTATION_COMMENT } from '../constants';
-import { getFunctionIdPath } from '../paths';
 import type { DecoratorSyntax, FunctionKind } from '../types';
 
 import type { BabelPath, BabelTypesModule } from './babel-path.types';
 import { resolveCjsDefaultExport } from './cjs-interop';
+import { getFunctionIdPath } from './functionIdPath';
 import { createFunctionIdGenerator, getFunctionName } from './functionId';
 import { canInstrumentFunction, shouldSkipFunction } from './instrumentation';
 import { getLocalVariableDeclarations, getParameterNames } from './scopeTracker';
