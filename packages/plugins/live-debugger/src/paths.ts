@@ -6,14 +6,6 @@ import { realpathSync } from '@dd/core/helpers/fs';
 import { getClosest } from '@dd/core/helpers/paths';
 import path from 'path';
 
-export {
-    getFunctionIdPath,
-    isInsideDirectory,
-    isOutsideRoot,
-    resolveYarnVirtualPath,
-    stripQuery,
-} from './transform/functionIdPath';
-
 // Return the canonical root of the git repository that contains the build root.
 export const getRepositoryRoot = (buildRoot: string): string | undefined => {
     const gitPath = getClosest(buildRoot, '.git');
