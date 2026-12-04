@@ -2,21 +2,35 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+import {
+    WorkerStartupError,
+    WorkerTerminatedError,
+    acquireSharedWorkerPool,
+    getTransformWorkerCount,
+    resolveWorkerScript,
+} from '@dd/core/helpers/workerPool';
 import type { GetPlugins, GlobalContext, PluginOptions } from '@dd/core/types';
 import { InjectPosition } from '@dd/core/types';
 import remapping from '@jridgewell/remapping';
 import type { SourceMapInput } from '@jridgewell/remapping';
-import type { SourceMap } from 'magic-string';
-import type { SourceMapCompact, UnpluginBuildContext } from 'unplugin';
+import type { TransformResult, UnpluginBuildContext } from 'unplugin';
 
 import { CONFIG_KEY, PLUGIN_NAME } from './constants';
 import { createFileExtensionPattern, createFileFilter } from './filter';
 import { getRepositoryRoot } from './paths';
 import { getRuntimeBootstrap } from './runtime-bootstrap';
 import { getSymbolTableHooks } from './symbol-table';
-import { transformCode } from './transform';
+import type {
+    InstrumentFileResult,
+    LiveDebuggerWorkerInitData,
+    LiveDebuggerWorkerTask,
+} from './transform/instrumentFile';
+import { instrumentFile } from './transform/instrumentFile';
+import { HAS_FUNCTION_SYNTAX, containsUnsupportedImports } from './transform';
 import type { LiveDebuggerOptions, LiveDebuggerOptionsWithDefaults } from './types';
 import { validateOptions } from './validate';
+
+const WORKER_FILENAME = 'live-debugger-worker.js';
 
 export { CONFIG_KEY, PLUGIN_NAME };
 
@@ -45,6 +59,15 @@ export const getLiveDebuggerPlugin = (
     let totalFunctions = 0;
     let totalFilesWithFunctions = 0;
     let repositoryRoot: string | undefined;
+    let hasLoggedWorkerFallback = false;
+
+    const instrumentOptions: LiveDebuggerWorkerInitData = {
+        honorSkipComments: pluginOptions.honorSkipComments,
+        functionTypes: pluginOptions.functionTypes,
+        namedOnly: pluginOptions.namedOnly,
+        decorators: pluginOptions.decorators,
+        exceptionReplay: pluginOptions.exceptionReplay,
+    };
 
     // Looked up on the first transform, once the bundler has set the build root.
     const getFunctionIdRoot = () => {
@@ -52,6 +75,66 @@ export const getLiveDebuggerPlugin = (
             repositoryRoot = getRepositoryRoot(context.buildRoot) ?? context.buildRoot;
         }
         return repositoryRoot;
+    };
+
+    const workerCount = Number.isFinite(DD_LD_LIMIT) ? 0 : getTransformWorkerCount();
+    const resolvedWorker =
+        workerCount > 0 ? resolveWorkerScript(__dirname, WORKER_FILENAME, __filename) : undefined;
+    const workerPool = resolvedWorker
+        ? acquireSharedWorkerPool<
+              LiveDebuggerWorkerInitData,
+              LiveDebuggerWorkerTask,
+              InstrumentFileResult
+          >(
+              `live-debugger::${resolvedWorker.workerScriptPath}::${JSON.stringify(instrumentOptions)}::${workerCount}`,
+              {
+                  workerScriptPath: resolvedWorker.workerScriptPath,
+                  pnpPath: resolvedWorker.pnpPath,
+                  issuerPath: __filename,
+                  initData: instrumentOptions,
+                  size: workerCount,
+              },
+          )
+        : undefined;
+
+    const recordResult = (result: InstrumentFileResult, id: string): TransformResult => {
+        instrumentedCount += result.instrumentedCount;
+        totalFunctions += result.totalFunctions;
+        failedCount += result.failedCount;
+        skippedByCommentCount += result.skippedByCommentCount;
+        skippedFileCount += result.skippedFileCount;
+        skippedUnsupportedCount += result.skippedUnsupportedCount;
+
+        if (result.totalFunctions > 0) {
+            totalFilesWithFunctions++;
+        }
+
+        if (result.unchanged) {
+            return null;
+        }
+
+        transformedFileCount++;
+
+        if (result.mapComposeError) {
+            log.error(`Failed to compose source map for ${id}: ${result.mapComposeError}`, {
+                forward: true,
+            });
+        }
+
+        return {
+            code: result.code,
+            map: result.map,
+        };
+    };
+
+    const runInline = (task: LiveDebuggerWorkerTask): TransformResult => {
+        try {
+            const result = instrumentFile(task, instrumentOptions, remapping);
+            return recordResult(result, task.filePath);
+        } catch (e) {
+            log.error(`Instrumentation Error in ${task.filePath}: ${e}`, { forward: true });
+            return null;
+        }
     };
 
     return {
@@ -83,54 +166,55 @@ export const getLiveDebuggerPlugin = (
                     return null;
                 }
 
-                try {
-                    const functionIdRoot = getFunctionIdRoot();
-                    const result = transformCode({
-                        code,
-                        filePath: id,
-                        repositoryRoot: functionIdRoot,
-                        honorSkipComments: pluginOptions.honorSkipComments,
-                        functionTypes: pluginOptions.functionTypes,
-                        namedOnly: pluginOptions.namedOnly,
-                        decorators: pluginOptions.decorators,
-                        exceptionReplay: pluginOptions.exceptionReplay,
-                    });
+                const task: LiveDebuggerWorkerTask = {
+                    code,
+                    filePath: id,
+                    repositoryRoot: getFunctionIdRoot(),
+                    inputMap: getInputSourceMap(this),
+                };
 
-                    instrumentedCount += result.instrumentedCount;
-                    totalFunctions += result.totalFunctions;
-                    failedCount += result.failedCount;
-                    skippedByCommentCount += result.skippedByCommentCount;
-                    skippedFileCount += result.skippedFileCount;
-                    skippedUnsupportedCount += result.skippedUnsupportedCount;
+                // Keep the inline branch synchronous (`await`-free) so `DD_LD_LIMIT`
+                // stays exact and non-worker builds pay zero Promise overhead.
+                if (!workerPool || workerPool.isBroken) {
+                    return runInline(task);
+                }
 
-                    if (result.totalFunctions > 0) {
-                        totalFilesWithFunctions++;
-                    }
-
-                    if (result.instrumentedCount === 0) {
-                        return null;
-                    }
-
-                    transformedFileCount++;
-
-                    const inputMap = getInputSourceMap(this);
-                    const composedMap =
-                        result.map && inputMap
-                            ? composeWithInputMap(result.map, inputMap, id, log)
-                            : result.map;
-
-                    return {
-                        code: result.code,
-                        map: composedMap,
-                    };
-                } catch (e) {
-                    log.error(`Instrumentation Error in ${id}: ${e}`, { forward: true });
+                // Fast-path before worker serialization for files that cannot
+                // be instrumented (e.g., barrels, JSON-like exports, unsupported imports).
+                if (containsUnsupportedImports(code)) {
+                    skippedFileCount++;
                     return null;
                 }
+                if (!HAS_FUNCTION_SYNTAX.test(code)) {
+                    return null;
+                }
+
+                return workerPool
+                    .run(task)
+                    .then((result) => recordResult(result, id))
+                    .catch((e) => {
+                        if (e instanceof WorkerTerminatedError) {
+                            return null;
+                        }
+                        if (e instanceof WorkerStartupError) {
+                            if (!hasLoggedWorkerFallback) {
+                                hasLoggedWorkerFallback = true;
+                                log.warn(
+                                    `Live Debugger worker failed to start; falling back to inline transforms: ${e.message}`,
+                                );
+                            }
+                            return runInline(task);
+                        }
+                        log.error(`Instrumentation Error in ${id}: ${e}`, { forward: true });
+                        return null;
+                    });
             },
         },
         ...getSymbolTableHooks(pluginOptions, context, log),
-        buildEnd: () => {
+        buildEnd: async () => {
+            if (workerPool) {
+                await workerPool.release();
+            }
             if (totalFunctions > 0) {
                 log.info(
                     `Live Debugger: ${instrumentedCount}/${totalFunctions} functions instrumented across ${transformedFileCount}/${totalFilesWithFunctions} files`,
@@ -176,24 +260,4 @@ export const getPlugins: GetPlugins = ({ options, context }) => {
 function getInputSourceMap(ctx: UnpluginBuildContext): SourceMapInput | undefined {
     const native = ctx.getNativeBuildContext?.();
     return (native as { inputSourceMap?: SourceMapInput })?.inputSourceMap;
-}
-
-/**
- * Compose a local source map with the previous loader's source map. The result maps instrumented
- * output directly back to original source coordinates.
- */
-function composeWithInputMap(
-    instrumentMap: SourceMap,
-    inputMap: SourceMapInput,
-    id: string,
-    log: ReturnType<GlobalContext['getLogger']>,
-): SourceMapCompact | SourceMap {
-    try {
-        return remapping(instrumentMap as unknown as SourceMapInput, (_file, ctx) =>
-            ctx.depth === 1 ? inputMap : null,
-        ) as unknown as SourceMapCompact;
-    } catch (e) {
-        log.error(`Failed to compose source map for ${id}: ${e}`, { forward: true });
-        return instrumentMap;
-    }
 }
