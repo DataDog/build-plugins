@@ -130,7 +130,7 @@ export const assertLiveDebuggerBuildOutput = (
 
 const escapeRegExp = (value: string): string => value.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&');
 
-const FUNCTION_ID_PATTERN = `[A-Za-z$][A-Za-z0-9_$]{${FUNCTION_ID_HASH_LENGTH - 1}}`;
+const FUNCTION_ID_PATTERN = `[A-Za-z][A-Za-z0-9_]{${FUNCTION_ID_HASH_LENGTH - 1}}`;
 
 // The hook that the catch block of every instrumented function calls: Exception
 // Replay's `$dc.<id>(...)`, or else `.$ddt(...)`, which reports the exception to probes.
@@ -140,7 +140,7 @@ const getExceptionHooks = (exceptionReplay: boolean) => {
     const catchHook = {
         name: LIVE_DEBUGGER_CATCH_GLOBAL,
         call: new RegExp(
-            `(?<![\\w$.])(?:globalThis\\s*(?:\\?\\.|\\.)\\s*)?${catchGlobal}\\s*(?:\\?\\.|\\.)\\s*${FUNCTION_ID_PATTERN}\\s*\\(`,
+            `(?<![\\w$.])(?:globalThis\\s*(?:\\?\\.|\\.)\\s*)?${catchGlobal}\\s*(?:\\?\\.|\\.)\\s*${FUNCTION_ID_PATTERN}\\s*(?:\\?\\.\\s*)?\\(`,
         ),
     };
     const throwHook = {
