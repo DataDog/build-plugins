@@ -29,6 +29,7 @@ export interface LiveDebuggerWorkerTask {
     hasUndefinedTopLevelThis: boolean;
     instrument: boolean;
     collectSymbols: boolean;
+    supportsOptionalChaining: boolean;
     inputMap?: SourceMapInput;
 }
 
@@ -80,6 +81,7 @@ export function instrumentFile(
         hasUndefinedTopLevelThis: task.hasUndefinedTopLevelThis,
         instrument: task.instrument,
         collectSymbols: task.collectSymbols,
+        supportsOptionalChaining: task.supportsOptionalChaining,
     });
 
     const uninstrumentedFunctions =

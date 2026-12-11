@@ -2,9 +2,12 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
-import { LIVE_DEBUGGER_CATCH_FUNCTION } from '@dd/core/constants';
+import { LIVE_DEBUGGER_CATCH_GLOBAL, LIVE_DEBUGGER_PROBES_GLOBAL } from '@dd/core/constants';
 import { existsSync, readFile } from '@dd/core/helpers/fs';
-import { LIVE_DEBUGGER_THROW_FUNCTION } from '@dd/live-debugger-plugin/constants';
+import {
+    FUNCTION_ID_HASH_LENGTH,
+    LIVE_DEBUGGER_THROW_METHOD,
+} from '@dd/live-debugger-plugin/constants';
 import { stripVTControlCharacters } from 'util';
 
 import { isJsonObject, readJsonObject } from '../files';
@@ -14,7 +17,7 @@ import type { CanaryVariant, CommandResult } from '../types';
 // How a phase's instrumented builds use Live Debugger, which the canary checks.
 export type LiveDebuggerExpectations = {
     // Whether instrumented functions report the exceptions that leave them to
-    // Exception Replay, through `$dd_catch`, instead of to probes, through `$dd_throw`.
+    // Exception Replay, through `$dc.<id>`, instead of to probes, through `.$ddt`.
     exceptionReplay: boolean;
     // Whether the build emits source maps. Without them, the symbols have no line
     // numbers, and Live Debugger warns about it.
@@ -125,24 +128,24 @@ export const assertLiveDebuggerBuildOutput = (
     }
 };
 
-// A bare call of the global function `name`. Like Live Debugger's own scan of
-// its markers, it skips member accesses, other identifiers that end with the
-// name, and function declarations.
-const getBareCallPattern = (name: string): RegExp => {
-    const escapedName = name.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&');
-    return new RegExp(`(?<![\\w$.])(?<!\\bfunction\\s*\\*?\\s*)${escapedName}\\s*\\(`);
-};
+const escapeRegExp = (value: string): string => value.replace(/[$()*+.?[\\\]^{|}]/g, '\\$&');
+
+const FUNCTION_ID_PATTERN = `[A-Za-z$][A-Za-z0-9_$]{${FUNCTION_ID_HASH_LENGTH - 1}}`;
 
 // The hook that the catch block of every instrumented function calls: Exception
-// Replay's, or else the one that reports the exception to probes.
+// Replay's `$dc.<id>(...)`, or else `.$ddt(...)`, which reports the exception to probes.
 const getExceptionHooks = (exceptionReplay: boolean) => {
+    const catchGlobal = escapeRegExp(LIVE_DEBUGGER_CATCH_GLOBAL);
+    const throwMethod = escapeRegExp(LIVE_DEBUGGER_THROW_METHOD);
     const catchHook = {
-        name: LIVE_DEBUGGER_CATCH_FUNCTION,
-        call: getBareCallPattern(LIVE_DEBUGGER_CATCH_FUNCTION),
+        name: LIVE_DEBUGGER_CATCH_GLOBAL,
+        call: new RegExp(
+            `(?<![\\w$.])(?:globalThis\\s*(?:\\?\\.|\\.)\\s*)?${catchGlobal}\\s*(?:\\?\\.|\\.)\\s*${FUNCTION_ID_PATTERN}\\s*\\(`,
+        ),
     };
     const throwHook = {
-        name: LIVE_DEBUGGER_THROW_FUNCTION,
-        call: getBareCallPattern(LIVE_DEBUGGER_THROW_FUNCTION),
+        name: LIVE_DEBUGGER_THROW_METHOD,
+        call: new RegExp(`(?:\\?\\.|\\.)\\s*${throwMethod}\\s*\\(`),
     };
     return exceptionReplay
         ? { expected: catchHook, unexpected: throwHook }
@@ -170,7 +173,9 @@ export const assertLiveDebuggerArtifacts = async (
                 `${filePath} calls ${hooks.unexpected.name}, which builds with exceptionReplay: ${exceptionReplay} don't.`,
             );
         }
-        hasRuntimeMarker ||= content.includes('$dd_probes');
+        hasRuntimeMarker ||=
+            content.includes(`${LIVE_DEBUGGER_PROBES_GLOBAL}?.`) ||
+            content.includes(`${LIVE_DEBUGGER_PROBES_GLOBAL}.`);
         hasExpectedHook ||= hooks.expected.call.test(content);
     }
 
