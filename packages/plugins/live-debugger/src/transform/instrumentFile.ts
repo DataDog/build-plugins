@@ -13,6 +13,7 @@ import type { DecoratorSyntax, FunctionKind } from '../types';
 
 import type { ReadableFunctionIds } from './functionId';
 import { transformCode } from './index';
+import type { FunctionVariablesMap } from './scopeTracker';
 
 export interface LiveDebuggerWorkerInitData {
     honorSkipComments: boolean;
@@ -55,6 +56,7 @@ export type InstrumentFileResult =
           map?: SourceMapCompact | SourceMap;
           readableIds: ReadableFunctionIds;
           uninstrumentedFunctions: ModuleUninstrumentedFunction[];
+          functionVariables: FunctionVariablesMap;
           mapComposeError?: string;
       });
 
@@ -128,6 +130,7 @@ export function instrumentFile(
         map: composedMap,
         readableIds: result.readableIds,
         uninstrumentedFunctions,
+        functionVariables: result.functionVariables,
         mapComposeError,
         failedCount: result.failedCount,
         instrumentedCount: result.instrumentedCount,

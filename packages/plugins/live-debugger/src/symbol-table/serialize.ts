@@ -17,6 +17,8 @@ export type SymDbScope = {
     language_specifics?: {
         function_id?: string;
         instrumented?: boolean;
+        param_names?: string[];
+        local_names?: string[];
         chunk_debug_ids?: string[];
     };
     scopes?: SymDbScope[];
@@ -69,6 +71,8 @@ const toFunctionScope = (
         scope.language_specifics = {
             function_id: entry.functionId,
             instrumented: true,
+            ...(entry.paramNames !== undefined ? { param_names: entry.paramNames } : {}),
+            ...(entry.localNames !== undefined ? { local_names: entry.localNames } : {}),
         };
     } else {
         scope.language_specifics = {

@@ -31,7 +31,7 @@ import {
     isParameterAlias,
     mayContainParameterAliases,
 } from './scopeTracker';
-import type { LocalVariableDeclaration } from './scopeTracker';
+import type { FunctionVariablesMap, LocalVariableDeclaration } from './scopeTracker';
 
 type TraverseFn = typeof _traverse;
 type ParseFn = (
@@ -282,6 +282,8 @@ export interface TransformResult {
     readableIds: ReadableFunctionIds;
     // Functions in the module that were not instrumented.
     uninstrumentedFunctions: ModuleUninstrumentedFunction[];
+    // Ordered parameter and local variable names per function ID for SymDB and positional hydration.
+    functionVariables: FunctionVariablesMap;
     failedCount: number;
     instrumentedCount: number;
     skippedByCommentCount: number;
@@ -326,6 +328,7 @@ export function transformCode(options: TransformOptions): TransformResult {
             code,
             readableIds: {},
             uninstrumentedFunctions: [],
+            functionVariables: {},
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
@@ -349,6 +352,7 @@ export function transformCode(options: TransformOptions): TransformResult {
                 code,
                 readableIds: {},
                 uninstrumentedFunctions: [],
+                functionVariables: {},
                 failedCount,
                 instrumentedCount,
                 skippedByCommentCount,
@@ -376,6 +380,7 @@ export function transformCode(options: TransformOptions): TransformResult {
     const readableIds: ReadableFunctionIds = {};
     const uninstrumentedFunctions: ModuleUninstrumentedFunction[] = [];
     const functionStack: string[] = [];
+    const functionVariables: FunctionVariablesMap = {};
     // Offsets of the identifiers named `arguments` or `eval`, which can reassign parameters without
     // assigning their bindings. Only collected in files that may contain them.
     const parameterAliasOffsets: number[] = [];
@@ -599,6 +604,10 @@ export function transformCode(options: TransformOptions): TransformResult {
                     });
 
                     readableIds[functionId] = readableId;
+                    functionVariables[functionId] = {
+                        params: entryVars,
+                        locals: localVars.map(({ name }) => name),
+                    };
                     instrumentedCount++;
                 } catch (error) {
                     failedCount++;
@@ -617,6 +626,7 @@ export function transformCode(options: TransformOptions): TransformResult {
             code,
             readableIds,
             uninstrumentedFunctions,
+            functionVariables,
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
@@ -662,6 +672,7 @@ export function transformCode(options: TransformOptions): TransformResult {
         map: s.generateMap({ source: filePath, hires: true }),
         readableIds,
         uninstrumentedFunctions,
+        functionVariables,
         failedCount,
         instrumentedCount,
         skippedByCommentCount,
@@ -713,7 +724,7 @@ function injectInstrumentation(
     const rvDecl = needsReturnVar ? `,${rvVarName}` : '';
 
     const hasParams = entryVars.length > 0;
-    const entryArgs = hasParams ? `{${entryVars.join(',')}}` : undefined;
+    const entryArgs = hasParams ? `[${entryVars.join(',')}]` : undefined;
     // Omit `self` when top-level ESM `this` is known to be `undefined` (the SDK defaults omitted
     // `self` to `undefined`). Ordering `(args, self)` lets top-level ESM arrows skip placeholders.
     const entryReceiver = hasUndefinedThis ? undefined : receiverArg;
@@ -721,17 +732,23 @@ function injectInstrumentation(
 
     // The SDK keeps the receiver and arguments from entry, so exit hooks only receive parameters
     // that may have been reassigned, and `$dd_t` for arrows inside derived constructors whose
-    // receiver alias is only set once `super()` returns.
+    // receiver alias is only set once `super()` returns. Reassigned parameters are emitted as a
+    // positional array indexed by `entryVars` (eliding unchanged slots with sparse holes).
+    const reassignedParamSet = new Set(reassignedParams);
     const reassignedArgs =
-        reassignedParams.length > 0 ? `{${reassignedParams.join(',')}}` : undefined;
+        reassignedParams.length > 0
+            ? formatSparseArray(
+                  entryVars.map((name) => (reassignedParamSet.has(name) ? name : undefined)),
+              )
+            : undefined;
     const exitReceiver = useThisAlias ? receiverArg : undefined;
 
-    // Combine in-scope locals and reassigned parameters into one `frame` object for the callable
-    // return handle `p(value?, frame?, self?)`. Parameter names and local names are disjoint
-    // (`getLocalVariableDeclarations` excludes parameters), so the SDK partitions `frame` using
-    // the entry argument keys.
+    // Combine in-scope locals and reassigned parameters into one positional `frame` array for the
+    // callable return handle `p(value?, frame?, self?)`:
+    //   indices `0 .. localVars.length - 1` -> `localVars[i].name` (elided when out of scope)
+    //   indices `localVars.length + j`      -> `entryVars[j]` (elided unless reassigned)
     const getReturnArgs = (returnValue: string | undefined, exitPosition: number) => {
-        const frame = getExitFrameArg(localVars, reassignedParams, exitPosition);
+        const frame = getExitFrameArg(localVars, entryVars, reassignedParamSet, exitPosition);
         return formatReturnArguments(returnValue, frame, exitReceiver);
     };
 
@@ -761,7 +778,11 @@ function injectInstrumentation(
     // Exception Replay, `p.$ddt` reports the exception to any active probe on this invocation.
     let throwExpr: string;
     if (exceptionReplay) {
-        const catchExtra = formatZeroPlaceholderArgs([entryArgs, entryReceiver]);
+        // Exception Replay captures without an active probe, so neither the client SDK nor the
+        // intake redactor has SymDB `param_names` for these snapshots. Always emit a named object
+        // literal on `$dc` so client-side and server-side sensitive-key redaction run unchanged.
+        const catchArgsValue = hasParams ? `{${entryVars.join(',')}}` : undefined;
+        const catchExtra = formatZeroPlaceholderArgs([catchArgsValue, entryReceiver]);
         const catchArgs = catchExtra
             ? `$dd_e,${probeVarName},${catchExtra}`
             : `$dd_e,${probeVarName}`;
@@ -1314,28 +1335,52 @@ function collectWrapperParens(
     return parens;
 }
 
-function getExitFrameArg(
-    localVars: LocalVariableDeclaration[],
-    reassignedParams: string[],
-    exitPosition: number,
-): string | undefined {
-    const names = localVars
-        .filter(
-            ({ declarationEnd, temporalDeadZones }) =>
-                declarationEnd <= exitPosition &&
-                !isInTemporalDeadZone(temporalDeadZones, exitPosition),
-        )
-        .map(({ name }) => name);
-
-    if (reassignedParams.length > 0) {
-        names.push(...reassignedParams);
+/**
+ * Format a positional array literal where absent slots are JavaScript array elisions (sparse
+ * holes) and trailing absent slots are trimmed so the last element is always present.
+ */
+function formatSparseArray(slots: (string | undefined)[]): string | undefined {
+    let lastPresent = slots.length - 1;
+    while (lastPresent >= 0 && slots[lastPresent] === undefined) {
+        lastPresent--;
     }
-
-    if (names.length === 0) {
+    if (lastPresent < 0) {
         return undefined;
     }
 
-    return `{${names.join(',')}}`;
+    let result = '[';
+    for (let i = 0; i <= lastPresent; i++) {
+        if (i > 0) {
+            result += ',';
+        }
+        if (slots[i] !== undefined) {
+            result += slots[i];
+        }
+    }
+    result += ']';
+    return result;
+}
+
+function getExitFrameArg(
+    localVars: LocalVariableDeclaration[],
+    entryVars: string[],
+    reassignedParamSet: ReadonlySet<string>,
+    exitPosition: number,
+): string | undefined {
+    const slots: (string | undefined)[] = localVars.map(
+        ({ name, declarationEnd, temporalDeadZones }) =>
+            declarationEnd <= exitPosition && !isInTemporalDeadZone(temporalDeadZones, exitPosition)
+                ? name
+                : undefined,
+    );
+
+    if (reassignedParamSet.size > 0) {
+        for (const name of entryVars) {
+            slots.push(reassignedParamSet.has(name) ? name : undefined);
+        }
+    }
+
+    return formatSparseArray(slots);
 }
 
 // Maximum source length of an atomic return expression that can be duplicated across the

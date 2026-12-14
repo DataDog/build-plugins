@@ -292,6 +292,7 @@ export const getLiveDebuggerPlugin = (
             buildContext,
             moduleId: task.filePath,
             readableIds: result.readableIds,
+            functionVariables: result.functionVariables,
             uninstrumentedFunctions,
             unchanged: false,
             collectedSymbols: task.collectSymbols,

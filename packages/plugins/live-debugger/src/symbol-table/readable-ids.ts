@@ -7,17 +7,20 @@ import type { UnpluginBuildContext } from 'unplugin';
 
 import {
     FUNCTION_ID_SEPARATOR,
+    FUNCTION_VARIABLES_KEY,
     PLUGIN_NAME,
     READABLE_FUNCTION_IDS_KEY,
     UNINSTRUMENTED_FUNCTIONS_KEY,
 } from '../constants';
 import type { ReadableFunctionIds } from '../transform/functionId';
+import type { FunctionVariables, FunctionVariablesMap } from '../transform/scopeTracker';
 
 import type { ModuleUninstrumentedFunction, SourcePosition } from './types';
 
 // The `meta` that a transform returns to Rollup and Vite for a module.
 export type ModuleSymbolsMeta = {
     [READABLE_FUNCTION_IDS_KEY]?: ReadableFunctionIds;
+    [FUNCTION_VARIABLES_KEY]?: FunctionVariablesMap;
     [UNINSTRUMENTED_FUNCTIONS_KEY]?: ModuleUninstrumentedFunction[];
 };
 
@@ -56,14 +59,26 @@ type ModuleGraph = {
     } | null;
 };
 
+type ViteWorkerVariableBucket = {
+    variables: Map<string, FunctionVariables>;
+    conflicted: Set<string>;
+};
+
 declare global {
-    // See `viteWorkerReadableIds`.
+    // See `viteWorkerReadableIds`, `viteWorkerFunctionVariables`, and
+    // `viteWorkerFunctionVariablesByBuild`.
     /* eslint-disable-next-line no-var, vars-on-top */
     var datadogLiveDebuggerViteWorkerReadableIds: Map<string, string> | undefined;
     // See `viteWorkerUninstrumentedFunctions`.
     /* eslint-disable-next-line no-var, vars-on-top */
     var datadogLiveDebuggerViteWorkerUninstrumentedFunctions:
         | Map<string, ModuleUninstrumentedFunction>
+        | undefined;
+    /* eslint-disable-next-line no-var, vars-on-top */
+    var datadogLiveDebuggerViteWorkerFunctionVariables: Map<string, FunctionVariables> | undefined;
+    /* eslint-disable-next-line no-var, vars-on-top */
+    var datadogLiveDebuggerViteWorkerFunctionVariablesByBuild:
+        | WeakMap<object, ViteWorkerVariableBucket>
         | undefined;
 }
 
@@ -96,12 +111,40 @@ export type CollectCachedModuleSymbols = (
     knownReadableIds?: ReadonlySet<string>,
 ) => ModuleUninstrumentedFunction[];
 
+// Per-parent-build worker variable metadata keyed by Vite's resolved parent config object identity
+// (`config` on the parent build, `config.mainConfig` on its worker builds), preventing concurrent
+// or sequential Vite builds in the same process from contaminating each other's variable layouts.
+global.datadogLiveDebuggerViteWorkerFunctionVariablesByBuild ??= new WeakMap<
+    object,
+    ViteWorkerVariableBucket
+>();
+const viteWorkerFunctionVariablesByBuild =
+    global.datadogLiveDebuggerViteWorkerFunctionVariablesByBuild;
+
+// Fallback map used only when Vite doesn't expose a parent build owner object.
+global.datadogLiveDebuggerViteWorkerFunctionVariables ??= new Map<string, FunctionVariables>();
+export const viteWorkerFunctionVariables = global.datadogLiveDebuggerViteWorkerFunctionVariables;
+
+const getViteWorkerVariableBucket = (owner: object): ViteWorkerVariableBucket => {
+    let bucket = viteWorkerFunctionVariablesByBuild.get(owner);
+    if (!bucket) {
+        bucket = {
+            variables: new Map<string, FunctionVariables>(),
+            conflicted: new Set<string>(),
+        };
+        viteWorkerFunctionVariablesByBuild.set(owner, bucket);
+    }
+    return bucket;
+};
+
 type ReadableIdStoreArgs = {
     bundlerName: BundlerName;
     // Whether this build needs the symbol table, so the module symbol data.
     isTableNeeded: () => boolean;
     // Whether this is a one-off worker build that Vite runs within another build.
     isViteWorkerBuild: () => boolean;
+    // Owning parent Vite build config object, when available from `configResolved`.
+    getViteBuildOwner?: () => object | undefined;
     // Whether the transform may collect symbols for the module with this ID.
     mayCollectSymbols: (moduleId: string) => boolean;
     // Fallback for cached modules built when symbol collection was disabled.
@@ -112,6 +155,7 @@ export type KeepModuleSymbolsArgs = {
     buildContext: UnpluginBuildContext;
     moduleId: string;
     readableIds: ReadableFunctionIds;
+    functionVariables?: FunctionVariablesMap;
     uninstrumentedFunctions: readonly ModuleUninstrumentedFunction[];
     unchanged: boolean;
     // Whether uninstrumented symbols were collected for this module (marks completeness even when empty).
@@ -120,11 +164,14 @@ export type KeepModuleSymbolsArgs = {
 
 export type ReadableIdStore = {
     hooks: Required<Pick<PluginOptions, 'webpack' | 'rspack' | 'rollup' | 'vite'>>;
-    // Keep a module's readable IDs and uninstrumented functions where the bundler caches them with
-    // the module's code, and return the `meta` that a changed transform must return to Rollup/Vite.
+    // Keep a module's readable IDs, variable-name tables, and uninstrumented functions where the
+    // bundler caches them with the module's code, and return the `meta` that a changed transform
+    // must return to Rollup/Vite.
     keep: (args: KeepModuleSymbolsArgs) => ModuleSymbolsMeta | undefined;
     // The readable ID of each function ID that the build's modules kept.
     getReadableIds: () => ReadonlyMap<string, string>;
+    // The parameter/local variable names of each function ID that the build's modules kept.
+    getFunctionVariables: () => ReadonlyMap<string, FunctionVariables>;
     // The uninstrumented functions that the build's modules kept.
     getUninstrumentedFunctions: () => ModuleUninstrumentedFunction[];
     // Source files already verified as emitted by Rollup/Vite chunks (including Vite workers and
@@ -272,6 +319,75 @@ const getEmittedModuleIds = (bundle: GeneratedBundle | undefined): Set<string> |
     return emitted;
 };
 
+const toStringArray = (value: unknown): string[] | undefined => {
+    if (!Array.isArray(value)) {
+        return undefined;
+    }
+    const items: string[] = [];
+    for (const item of value) {
+        if (typeof item !== 'string' || item.length === 0) {
+            return undefined;
+        }
+        items.push(item);
+    }
+    return items;
+};
+
+const areStringArraysEqual = (a: readonly string[], b: readonly string[]): boolean => {
+    if (a.length !== b.length) {
+        return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) {
+            return false;
+        }
+    }
+    return true;
+};
+
+const areFunctionVariablesEqual = (a: FunctionVariables, b: FunctionVariables): boolean =>
+    areStringArraysEqual(a.params, b.params) && areStringArraysEqual(a.locals, b.locals);
+
+// Add the variable-name tables that a module kept. Cached data comes from outside, so validate it.
+// When `conflicted` is provided and two modules in the same build define the same function ID with
+// different parameter/local layouts (e.g. query-string variants), drop the ID and record it in
+// `conflicted` so the SDK fails closed rather than mislabeling variables.
+// Returns the function IDs that were validated from `functionVariables`.
+const addFunctionVariables = (
+    target: Map<string, FunctionVariables>,
+    functionVariables: unknown,
+    conflicted?: Set<string>,
+): Set<string> => {
+    const updated = new Set<string>();
+    if (typeof functionVariables !== 'object' || functionVariables === null) {
+        return updated;
+    }
+
+    for (const [functionId, rawVariables] of Object.entries(functionVariables)) {
+        if (typeof rawVariables !== 'object' || rawVariables === null) {
+            continue;
+        }
+        const params = toStringArray(Reflect.get(rawVariables, 'params'));
+        const locals = toStringArray(Reflect.get(rawVariables, 'locals'));
+        if (!params || !locals) {
+            continue;
+        }
+        const next: FunctionVariables = { params, locals };
+        updated.add(functionId);
+        if (conflicted?.has(functionId)) {
+            continue;
+        }
+        const existing = target.get(functionId);
+        if (conflicted && existing && !areFunctionVariablesEqual(existing, next)) {
+            target.delete(functionId);
+            conflicted.add(functionId);
+            continue;
+        }
+        target.set(functionId, next);
+    }
+    return updated;
+};
+
 /**
  * Keep each module's readable IDs and uninstrumented functions where the bundler caches the
  * module, and collect them back at the end of the build, so the symbol table includes functions of
@@ -293,10 +409,13 @@ export const createReadableIdStore = ({
     bundlerName,
     isTableNeeded,
     isViteWorkerBuild,
+    getViteBuildOwner,
     mayCollectSymbols,
     collectCachedModuleSymbols,
 }: ReadableIdStoreArgs): ReadableIdStore => {
     const collectedReadableIds = new Map<string, string>();
+    const collectedFunctionVariables = new Map<string, FunctionVariables>();
+    const conflictedFunctionVariables = new Set<string>();
     const collectedUninstrumentedFunctions = new Map<string, ModuleUninstrumentedFunction>();
     const trustedUninstrumentedFiles = new Set<string>();
 
@@ -311,6 +430,14 @@ export const createReadableIdStore = ({
 
         const emittedModuleIds = getEmittedModuleIds(bundle);
         const readableTarget = isWorkerBuild ? viteWorkerReadableIds : collectedReadableIds;
+        const workerOwner = isWorkerBuild ? getViteBuildOwner?.() : undefined;
+        const workerBucket = workerOwner ? getViteWorkerVariableBucket(workerOwner) : undefined;
+        const variablesTarget = isWorkerBuild
+            ? workerBucket?.variables ?? viteWorkerFunctionVariables
+            : collectedFunctionVariables;
+        const variablesConflicted = isWorkerBuild
+            ? workerBucket?.conflicted
+            : conflictedFunctionVariables;
         const uninstrumentedTarget = isWorkerBuild
             ? viteWorkerUninstrumentedFunctions
             : collectedUninstrumentedFunctions;
@@ -322,7 +449,22 @@ export const createReadableIdStore = ({
             if (!moduleInfo || moduleInfo.isIncluded === false) {
                 continue;
             }
-            addReadableIds(readableTarget, moduleInfo.meta[READABLE_FUNCTION_IDS_KEY]);
+            const rawReadableIds = moduleInfo.meta[READABLE_FUNCTION_IDS_KEY];
+            addReadableIds(readableTarget, rawReadableIds);
+            const updatedVariables = addFunctionVariables(
+                variablesTarget,
+                moduleInfo.meta[FUNCTION_VARIABLES_KEY],
+                variablesConflicted,
+            );
+            // Remove stale per-function worker variable entries when a rebuilt worker module no
+            // longer carries valid variable metadata for a function ID it still defines.
+            if (isWorkerBuild && typeof rawReadableIds === 'object' && rawReadableIds !== null) {
+                for (const functionId of Object.keys(rawReadableIds)) {
+                    if (!updatedVariables.has(functionId)) {
+                        variablesTarget.delete(functionId);
+                    }
+                }
+            }
             if (emittedModuleIds && !emittedModuleIds.has(moduleId)) {
                 continue;
             }
@@ -337,9 +479,7 @@ export const createReadableIdStore = ({
                 mayCollectSymbols(moduleId) &&
                 typeof moduleInfo.code === 'string'
             ) {
-                const knownReadableIds = getKnownReadableIds(
-                    moduleInfo.meta[READABLE_FUNCTION_IDS_KEY],
-                );
+                const knownReadableIds = getKnownReadableIds(rawReadableIds);
                 const recovered = collectCachedModuleSymbols(
                     moduleId,
                     moduleInfo.code,
@@ -369,6 +509,11 @@ export const createReadableIdStore = ({
                 continue;
             }
             addReadableIds(collectedReadableIds, buildInfo[READABLE_FUNCTION_IDS_KEY]);
+            addFunctionVariables(
+                collectedFunctionVariables,
+                buildInfo[FUNCTION_VARIABLES_KEY],
+                conflictedFunctionVariables,
+            );
             if (UNINSTRUMENTED_FUNCTIONS_KEY in buildInfo) {
                 addUninstrumentedFunctions(
                     collectedUninstrumentedFunctions,
@@ -439,14 +584,17 @@ export const createReadableIdStore = ({
             buildContext,
             moduleId,
             readableIds,
+            functionVariables,
             uninstrumentedFunctions,
             unchanged,
             collectedSymbols = true,
         }) {
             const hasReadableIds = Object.keys(readableIds).length > 0;
+            const hasFunctionVariables =
+                functionVariables !== undefined && Object.keys(functionVariables).length > 0;
             const hasUninstrumented = uninstrumentedFunctions.length > 0;
             const shouldRecordUninstrumented = collectedSymbols || hasUninstrumented;
-            if (!hasReadableIds && !shouldRecordUninstrumented) {
+            if (!hasReadableIds && !hasFunctionVariables && !shouldRecordUninstrumented) {
                 return undefined;
             }
 
@@ -477,6 +625,9 @@ export const createReadableIdStore = ({
                 if (hasReadableIds) {
                     meta[READABLE_FUNCTION_IDS_KEY] = readableIds;
                 }
+                if (hasFunctionVariables) {
+                    meta[FUNCTION_VARIABLES_KEY] = functionVariables;
+                }
                 if (shouldRecordUninstrumented) {
                     meta[UNINSTRUMENTED_FUNCTIONS_KEY] = [...uninstrumentedFunctions];
                 }
@@ -488,12 +639,24 @@ export const createReadableIdStore = ({
                 if (hasReadableIds) {
                     buildInfo[READABLE_FUNCTION_IDS_KEY] = readableIds;
                 }
+                if (hasFunctionVariables) {
+                    buildInfo[FUNCTION_VARIABLES_KEY] = functionVariables;
+                } else {
+                    delete buildInfo[FUNCTION_VARIABLES_KEY];
+                }
                 if (shouldRecordUninstrumented) {
                     buildInfo[UNINSTRUMENTED_FUNCTIONS_KEY] = [...uninstrumentedFunctions];
                 }
             } else if (isTableNeeded()) {
                 if (hasReadableIds) {
                     addReadableIds(collectedReadableIds, readableIds);
+                }
+                if (hasFunctionVariables) {
+                    addFunctionVariables(
+                        collectedFunctionVariables,
+                        functionVariables,
+                        conflictedFunctionVariables,
+                    );
                 }
                 if (hasUninstrumented) {
                     addUninstrumentedFunctions(
@@ -505,12 +668,68 @@ export const createReadableIdStore = ({
             return undefined;
         },
         getReadableIds() {
-            if (bundlerName === 'vite') {
-                for (const [functionId, readableId] of viteWorkerReadableIds) {
-                    collectedReadableIds.set(functionId, readableId);
+            if (bundlerName !== 'vite' || viteWorkerReadableIds.size === 0) {
+                return collectedReadableIds;
+            }
+            const merged = new Map(collectedReadableIds);
+            for (const [functionId, readableId] of viteWorkerReadableIds) {
+                if (!merged.has(functionId)) {
+                    merged.set(functionId, readableId);
                 }
             }
-            return collectedReadableIds;
+            return merged;
+        },
+        getFunctionVariables() {
+            if (bundlerName !== 'vite') {
+                return collectedFunctionVariables;
+            }
+            const workerOwner = getViteBuildOwner?.();
+            if (workerOwner) {
+                const workerBucket = viteWorkerFunctionVariablesByBuild.get(workerOwner);
+                if (
+                    !workerBucket ||
+                    (workerBucket.variables.size === 0 && workerBucket.conflicted.size === 0)
+                ) {
+                    return collectedFunctionVariables;
+                }
+                const merged = new Map(collectedFunctionVariables);
+                for (const functionId of workerBucket.conflicted) {
+                    merged.delete(functionId);
+                }
+                for (const [functionId, variables] of workerBucket.variables) {
+                    if (
+                        conflictedFunctionVariables.has(functionId) ||
+                        workerBucket.conflicted.has(functionId)
+                    ) {
+                        continue;
+                    }
+                    const existing = merged.get(functionId);
+                    if (existing) {
+                        if (!areFunctionVariablesEqual(existing, variables)) {
+                            merged.delete(functionId);
+                        }
+                    } else if (!collectedReadableIds.has(functionId)) {
+                        merged.set(functionId, variables);
+                    }
+                }
+                return merged;
+            }
+            if (viteWorkerFunctionVariables.size === 0) {
+                return collectedFunctionVariables;
+            }
+            const merged = new Map(collectedFunctionVariables);
+            for (const [functionId, variables] of viteWorkerFunctionVariables) {
+                // Without per-build owner identity, never let unscoped worker metadata override
+                // functions collected by the current build's own module graph.
+                if (
+                    !collectedReadableIds.has(functionId) &&
+                    !conflictedFunctionVariables.has(functionId) &&
+                    !merged.has(functionId)
+                ) {
+                    merged.set(functionId, variables);
+                }
+            }
+            return merged;
         },
         getUninstrumentedFunctions() {
             if (bundlerName === 'vite') {
