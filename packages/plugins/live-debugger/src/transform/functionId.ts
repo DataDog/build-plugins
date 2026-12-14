@@ -28,29 +28,78 @@ const UTF16_MARKER = Buffer.from([0xff]);
 // `Object.prototype` property.
 const FUNCTION_ID_START_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 const FUNCTION_ID_TAIL_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_';
+// Split the 12-character ID into a 5-character file-path prefix (~29.6 bits) and a 7-character
+// full-ID suffix (~41.8 bits). Every function in the same module shares the 5-character prefix
+// (giving LZ77/gzip/brotli a long repeated run with `$dd?.` / `$dc?.`) while keeping full ~71.5-bit
+// cross-file collision resistance and ~41.8-bit intra-file collision resistance.
+const FUNCTION_ID_FILE_PREFIX_LENGTH = 5;
 
-/**
- * Return the function ID that the instrumented code and the symbol table use for a readable
- * function ID: 12 valid JS identifier characters (`[A-Za-z][A-Za-z0-9_]{11}`) derived from the
- * SHA-256 of its UTF-8 (~71.5 bits). It's stable across builds because the readable ID is, and
- * can be emitted directly as a property name without string literals.
- */
-export function hashFunctionId(readableId: string): string {
+function sha256Digest(value: string): Buffer {
     const hash = createHash('sha256');
     // UTF-8 turns every lone surrogate into U+FFFD, so names that differ only there would share an
     // ID. Only string keys can hold one, and their IDs are hashed as UTF-16 instead.
-    if (LONE_SURROGATE_RX.test(readableId)) {
-        hash.update(UTF16_MARKER).update(readableId, 'utf16le');
+    if (LONE_SURROGATE_RX.test(value)) {
+        hash.update(UTF16_MARKER).update(value, 'utf16le');
     } else {
-        hash.update(readableId, 'utf8');
+        hash.update(value, 'utf8');
     }
-    const digest = hash.digest();
-    let result = FUNCTION_ID_START_CHARS[digest.readUInt16BE(0) % FUNCTION_ID_START_CHARS.length];
-    for (let i = 1; i < FUNCTION_ID_HASH_LENGTH; i++) {
-        result +=
-            FUNCTION_ID_TAIL_CHARS[digest.readUInt16BE(i * 2) % FUNCTION_ID_TAIL_CHARS.length];
+    return hash.digest();
+}
+
+function encodeFilePrefix(fileDigest: Buffer): string {
+    let prefix =
+        FUNCTION_ID_START_CHARS[fileDigest.readUInt16BE(0) % FUNCTION_ID_START_CHARS.length];
+    for (let i = 1; i < FUNCTION_ID_FILE_PREFIX_LENGTH; i++) {
+        prefix +=
+            FUNCTION_ID_TAIL_CHARS[fileDigest.readUInt16BE(i * 2) % FUNCTION_ID_TAIL_CHARS.length];
     }
-    return result;
+    return prefix;
+}
+
+function encodeFullIdSuffix(fullDigest: Buffer): string {
+    let suffix = '';
+    for (let i = 0; i < FUNCTION_ID_HASH_LENGTH - FUNCTION_ID_FILE_PREFIX_LENGTH; i++) {
+        // Read disjoint bytes (10..23) from the 32-byte SHA-256 digest so even separator-less
+        // inputs (where fileDigest === fullDigest) never repeat characters from the prefix.
+        const byteOffset = (FUNCTION_ID_FILE_PREFIX_LENGTH + i) * 2;
+        suffix +=
+            FUNCTION_ID_TAIL_CHARS[
+                fullDigest.readUInt16BE(byteOffset) % FUNCTION_ID_TAIL_CHARS.length
+            ];
+    }
+    return suffix;
+}
+
+/**
+ * Return a per-file hasher that memoizes the 5-character module-path prefix once per file while
+ * producing bit-for-bit identical output to `hashFunctionId` for every readable ID in that file.
+ */
+export function createFunctionIdHasher(modulePath: string): (readableId: string) => string {
+    const separatorIndex = modulePath.indexOf(FUNCTION_ID_SEPARATOR);
+    if (modulePath.length === 0 || separatorIndex === 0) {
+        return hashFunctionId;
+    }
+    const filePart = separatorIndex > 0 ? modulePath.slice(0, separatorIndex) : modulePath;
+    const filePrefix = encodeFilePrefix(sha256Digest(filePart));
+    return (readableId: string): string =>
+        filePrefix + encodeFullIdSuffix(sha256Digest(readableId));
+}
+
+/**
+ * Return the function ID that the instrumented code and the symbol table use for a readable
+ * function ID: 12 valid JS identifier characters (`[A-Za-z][A-Za-z0-9_]{11}`) combining a
+ * 5-character prefix derived from the SHA-256 of the module path with a 7-character suffix
+ * derived from the SHA-256 of the full readable ID (~71.5 bits across files, ~41.8 bits within a
+ * file). Sharing the 5-character prefix across functions in the same module improves bundle
+ * compression while keeping IDs stable across builds and directly usable as property names.
+ */
+export function hashFunctionId(readableId: string): string {
+    const separatorIndex = readableId.indexOf(FUNCTION_ID_SEPARATOR);
+    const filePart = separatorIndex > 0 ? readableId.slice(0, separatorIndex) : readableId;
+    const fileDigest = sha256Digest(filePart);
+    const fullDigest = separatorIndex > 0 ? sha256Digest(readableId) : fileDigest;
+
+    return encodeFilePrefix(fileDigest) + encodeFullIdSuffix(fullDigest);
 }
 
 // Per function ID, the readable ID it's the hash of. A plain object, so bundler caches can store it.
