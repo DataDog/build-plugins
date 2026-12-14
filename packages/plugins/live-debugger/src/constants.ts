@@ -21,6 +21,8 @@ export const FUNCTION_ID_HASH_LENGTH = 12;
 // Key under which each module keeps the readable IDs of its function IDs, where the bundler caches
 // it with the module's code: webpack's and Rspack's `buildInfo`, Rollup's and Vite's `meta`.
 export const READABLE_FUNCTION_IDS_KEY = 'datadogLiveDebuggerReadableIds';
+// Key under which each module keeps its uninstrumented functions, cached alongside the module.
+export const UNINSTRUMENTED_FUNCTIONS_KEY = 'datadogLiveDebuggerUninstrumentedFunctions';
 
 // Readable function IDs are `<repository-relative path>;<qualified function name>`.
 export const FUNCTION_ID_SEPARATOR = ';';

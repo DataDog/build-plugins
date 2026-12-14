@@ -30,14 +30,19 @@ import { rollup } from 'rollup';
 import { gunzipSync } from 'zlib';
 
 import { SYMBOL_TABLE_PATH_ENV } from './constants';
-import { viteWorkerReadableIds } from './symbol-table/readable-ids';
+import { helpers } from './index';
+import {
+    viteWorkerReadableIds,
+    viteWorkerUninstrumentedFunctions,
+} from './symbol-table/readable-ids';
 import type { SymbolTablePayload, SymDbScope } from './symbol-table/serialize';
 import { hashFunctionId } from './transform/functionId';
 
 type XpackCompiler = { options: { module: { rules: object[] } } };
 
 type TableFunction = {
-    functionId: string;
+    functionId: string | undefined;
+    instrumented: boolean | undefined;
     name: string;
     sourceFile: string;
     startLine: number | undefined;
@@ -79,13 +84,13 @@ const PEER_SOURCE = `export function peerHello() {
 const FIXTURE_FILES: Record<string, string> = {
     'app/src/main.js': `import { libGreet } from '@fixture/lib';
 import { peerHello } from '../../${VIRTUAL_PEER_PATH}';
-import { add, triple } from './math.js';
+import { add, sequence, triple } from './math.js';
 
 export const values = [1, 2].map(function (value) {
     return add(value, 1);
 });
 
-console.log(values, libGreet(), peerHello(), triple(2));
+console.log(values, libGreet(), peerHello(), triple(2), sequence(1));
 `,
     // webpack and rspack also cover a module ID with a query string.
     'app/src/main-xpack.js': `import { render } from './component.js?query';
@@ -103,6 +108,10 @@ console.log(render(values.join(',')));
 export const triple = (value) =>
     value *
     3;
+
+export function* sequence(start) {
+    yield start;
+}
 `,
     'app/src/component.js': `export function render(label) {
     return '<p>' + label + '</p>';
@@ -115,8 +124,12 @@ export const triple = (value) =>
 
 startWorker();
 `,
-    'app/src/worker.js': `export function onMessage(event) {
-    return event.data * 2;
+    'app/src/worker.js': `export function* workerTicks() {
+    yield 1;
+}
+
+export function onMessage(event) {
+    return event.data * 2 + [...workerTicks()][0];
 }
 
 self.onmessage = onMessage;
@@ -233,7 +246,8 @@ const flattenScopes = (
         }
 
         const tableFunction: TableFunction = {
-            functionId: scope.language_specifics?.function_id ?? '',
+            functionId: scope.language_specifics?.function_id,
+            instrumented: scope.language_specifics?.instrumented,
             name: scope.name,
             sourceFile: scope.source_file,
             startLine: scope.start_line,
@@ -504,12 +518,29 @@ describe('Live Debugger symbol table', () => {
             );
         });
 
-        test('Should list exactly the function IDs present in the output.', () => {
-            const functionIds = getFunctions().map((tableFunction) => tableFunction.functionId);
+        test('Should list exactly the instrumented function IDs present in the output.', () => {
+            const functions = getFunctions();
+            const instrumented = functions.filter(
+                (tableFunction) => tableFunction.instrumented === true,
+            );
+            const uninstrumented = functions.filter(
+                (tableFunction) => tableFunction.instrumented === false,
+            );
+            const functionIds = instrumented
+                .map((tableFunction) => tableFunction.functionId)
+                .filter((id): id is string => id !== undefined);
             const uniqueFunctionIds = [...new Set(functionIds)].sort();
 
             expect(outputFunctionIds[bundlerName]?.length).toBeGreaterThan(0);
+            expect(functionIds).toHaveLength(instrumented.length);
             expect(uniqueFunctionIds).toEqual(outputFunctionIds[bundlerName]);
+            expect(uninstrumented.every((fn) => fn.functionId === undefined)).toBe(true);
+            expect(getFunction('app/src/math.js', 'sequence')).toMatchObject({
+                instrumented: false,
+                functionId: undefined,
+                startLine: 12,
+                endLine: 14,
+            });
         });
 
         test('Should pass hashes of readable IDs relative to the repository root.', () => {
@@ -545,8 +576,10 @@ describe('Live Debugger symbol table', () => {
             expect(unexpectedSourceFiles).toEqual([]);
         });
 
-        test('Should give each function ID a single location.', () => {
-            const functionIds = getFunctions().map((tableFunction) => tableFunction.functionId);
+        test('Should give each instrumented function ID a single location.', () => {
+            const functionIds = getFunctions()
+                .filter((tableFunction) => tableFunction.instrumented === true)
+                .map((tableFunction) => tableFunction.functionId);
             const uniqueFunctionIds = new Set(functionIds);
 
             expect(functionIds.length).toBeGreaterThan(0);
@@ -663,7 +696,10 @@ describe('Live Debugger symbol table', () => {
 
         test('Should name the functions of modules that come from the cache.', () => {
             const warmFunctions = flattenScopes(warmTable?.scopes);
-            const warmFunctionIds = warmFunctions.map((tableFunction) => tableFunction.functionId);
+            const warmFunctionIds = warmFunctions
+                .filter((tableFunction) => tableFunction.instrumented === true)
+                .map((tableFunction) => tableFunction.functionId)
+                .filter((id): id is string => id !== undefined);
             const uniqueWarmFunctionIds = [...new Set(warmFunctionIds)].sort();
 
             expect(warmOutputFunctionIds.length).toBeGreaterThan(0);
@@ -671,10 +707,21 @@ describe('Live Debugger symbol table', () => {
             expect(warmFunctions).toContainEqual(
                 expect.objectContaining({
                     functionId: hashFunctionId('app/src/math.js;add'),
+                    instrumented: true,
                     sourceFile: 'app/src/math.js',
                     name: 'add',
                     startLine: 1,
                     endLine: 6,
+                }),
+            );
+            expect(warmFunctions).toContainEqual(
+                expect.objectContaining({
+                    functionId: undefined,
+                    instrumented: false,
+                    sourceFile: 'app/src/math.js',
+                    name: 'sequence',
+                    startLine: 12,
+                    endLine: 14,
                 }),
             );
             // Not the whole table: Rspack's persistent cache changes the chunks' content hashes,
@@ -712,6 +759,7 @@ describe('Live Debugger symbol table', () => {
             });
             // The other cases' worker builds fill the same map.
             viteWorkerReadableIds.clear();
+            viteWorkerUninstrumentedFunctions.clear();
 
             workerTable = await buildWithSymbolTable(dumpPath, async () => {
                 const pagePlugin = getPlugin();
@@ -742,8 +790,19 @@ describe('Live Debugger symbol table', () => {
             expect(functions).toContainEqual(
                 expect.objectContaining({
                     functionId: workerFunctionId,
+                    instrumented: true,
                     sourceFile: 'app/src/worker.js',
                     name: 'onMessage',
+                }),
+            );
+            expect(functions).toContainEqual(
+                expect.objectContaining({
+                    functionId: undefined,
+                    instrumented: false,
+                    sourceFile: 'app/src/worker.js',
+                    name: 'workerTicks',
+                    startLine: 1,
+                    endLine: 3,
                 }),
             );
             expect(functions).toContainEqual(
@@ -752,6 +811,7 @@ describe('Live Debugger symbol table', () => {
                     name: 'startWorker',
                 }),
             );
+            expect(viteWorkerUninstrumentedFunctions.size).toBe(0);
         });
     });
     // Minifiers rewrite the injected code and don't map every token, like web-ui's production builds.
@@ -901,6 +961,7 @@ describe('Live Debugger symbol table', () => {
                     workerPlugin === 'shared' ? pagePlugin : getPlugin();
                 // Other builds' workers fill the same map.
                 viteWorkerReadableIds.clear();
+                viteWorkerUninstrumentedFunctions.clear();
                 // eslint-disable-next-line no-await-in-loop
                 const { errors } = await buildWithVite({
                     ...config,
@@ -955,5 +1016,314 @@ describe('Live Debugger symbol table', () => {
                 `git.repository_url:${repository.remoteUrl},git.commit.sha:${repository.commitSha}`,
             );
         });
+    });
+
+    describe('subset instrumentation and skipped functions', () => {
+        const subsetTables: Partial<Record<BundlerName, SymbolTablePayload>> = {};
+        const subsetOutputFunctionIds: Partial<Record<BundlerName, string[]>> = {};
+        let subsetDir: string;
+
+        const SUBSET_FIXTURE_FILES: Record<string, string> = {
+            'app/src/entry.js': [
+                "import { calculate, hotPath, Widget } from './instrumented.js';",
+                "import { outerExcluded } from './excluded.js';",
+                "import { formatMjs } from './helper.mjs';",
+                "import { vendorHelper } from 'third-party';",
+                'const widget = new Widget(1);',
+                'console.log(calculate(2), hotPath(), widget.render(), outerExcluded(3), formatMjs(4), vendorHelper());',
+            ].join('\n'),
+            'app/src/helper.mjs': [
+                'export function formatMjs(value) {',
+                '    return String(value);',
+                '}',
+            ].join('\n'),
+            'app/src/instrumented.js': [
+                'export function calculate(x) {',
+                '    function* step(n) {',
+                '        yield n + 1;',
+                '    }',
+                '    return [...step(x)][0];',
+                '}',
+                'export class Widget {',
+                '    constructor(value) {',
+                '        this.onReady = () => {',
+                '            return value;',
+                '        };',
+                '    }',
+                '    render() {',
+                '        return this.onReady();',
+                '    }',
+                '}',
+                '// @dd-no-instrumentation',
+                'export function hotPath() {',
+                '    function innerHelper() {',
+                '        return 42;',
+                '    }',
+                '    return innerHelper();',
+                '}',
+            ].join('\n'),
+            'app/src/excluded.js': [
+                'export function outerExcluded(x) {',
+                '    const innerExcluded = (y) => {',
+                '        return x + y;',
+                '    };',
+                '    return innerExcluded(1);',
+                '}',
+            ].join('\n'),
+            'app/node_modules/third-party/package.json': JSON.stringify({
+                name: 'third-party',
+                version: '1.0.0',
+                main: 'index.js',
+            }),
+            'app/node_modules/third-party/index.js': [
+                'export function vendorHelper() {',
+                '    return "vendor";',
+                '}',
+            ].join('\n'),
+        };
+
+        beforeAll(async () => {
+            const seed = `${Math.abs(jest.getSeed())}.symbol-table-subset`;
+            subsetDir = getTempWorkingDir(seed);
+            const subsetAppDir = path.resolve(subsetDir, APP_DIR);
+            const writes = Object.entries(SUBSET_FIXTURE_FILES).map(([file, content]) => {
+                const filepath = path.resolve(subsetDir, file);
+                return outputFile(filepath, content);
+            });
+            await Promise.all(writes);
+            const gitDir = path.resolve(subsetDir, '.git');
+            await mkdir(gitDir);
+
+            const subsetOverrides: Partial<Options> = {
+                ...PLUGIN_OVERRIDES,
+                liveDebugger: {
+                    include: ['**/instrumented.js'],
+                    exclude: [...helpers.exclude, '**/excluded.js'],
+                    fileExtensions: ['.js'],
+                },
+            };
+
+            for (const { name: bundlerName, run } of BUNDLERS) {
+                const isXpack = XPACK_BUNDLERS.includes(bundlerName);
+                const plugins = isXpack ? [sourceMapLoaderPlugin] : [];
+                const dumpPath = path.resolve(subsetDir, `symbol-table-subset.${bundlerName}.json`);
+                const outDir = getOutDir(subsetAppDir, bundlerName);
+
+                // eslint-disable-next-line no-await-in-loop
+                subsetTables[bundlerName] = await buildWithSymbolTable(dumpPath, async () => {
+                    const config = getBundlerConfig(bundlerName, subsetAppDir, subsetOverrides, {
+                        entry: { main: './src/entry.js' },
+                        plugins,
+                    });
+                    const { errors } = await run(subsetAppDir, config);
+                    return errors;
+                });
+                // eslint-disable-next-line no-await-in-loop
+                subsetOutputFunctionIds[bundlerName] = await getOutputFunctionIds(outDir);
+            }
+        }, 200000);
+
+        afterAll(async () => {
+            if (!process.env.NO_CLEANUP) {
+                await rm(subsetDir);
+            }
+        });
+
+        test.each(BUNDLERS)(
+            'Should include uninstrumented functions from skipped constructs and excluded repo files with $name.',
+            ({ name: bundlerName }) => {
+                const table = subsetTables[bundlerName];
+                const functions = flattenScopes(table?.scopes);
+                const findFn = (sourceFile: string, name: string) =>
+                    functions.find((fn) => fn.sourceFile === sourceFile && fn.name === name);
+
+                // Excluded files and non-instrumented JS/TS extensions are NOT instrumented.
+                const excludedFunctionId = hashFunctionId('app/src/excluded.js;outerExcluded');
+                const mjsFunctionId = hashFunctionId('app/src/helper.mjs;formatMjs');
+                expect(subsetOutputFunctionIds[bundlerName]).not.toContain(excludedFunctionId);
+                expect(subsetOutputFunctionIds[bundlerName]).not.toContain(mjsFunctionId);
+
+                // Instrumented functions in `instrumented.js`.
+                expect(findFn('app/src/instrumented.js', 'calculate')).toMatchObject({
+                    instrumented: true,
+                    functionId: hashFunctionId('app/src/instrumented.js;calculate'),
+                    startLine: 1,
+                    endLine: 6,
+                });
+                expect(findFn('app/src/instrumented.js', 'Widget.render')).toMatchObject({
+                    instrumented: true,
+                    functionId: hashFunctionId('app/src/instrumented.js;Widget.render'),
+                    startLine: 13,
+                    endLine: 15,
+                });
+
+                // Skipped functions inside `instrumented.js`, with mixed nesting preserved.
+                expect(findFn('app/src/instrumented.js', 'step')).toMatchObject({
+                    instrumented: false,
+                    functionId: undefined,
+                    startLine: 2,
+                    endLine: 4,
+                    parentName: 'calculate',
+                });
+                expect(findFn('app/src/instrumented.js', 'Widget.constructor')).toMatchObject({
+                    instrumented: false,
+                    functionId: undefined,
+                    startLine: 8,
+                    endLine: 12,
+                });
+                expect(findFn('app/src/instrumented.js', 'this.onReady')).toMatchObject({
+                    instrumented: true,
+                    functionId: hashFunctionId(
+                        'app/src/instrumented.js;Widget.constructor/this.onReady',
+                    ),
+                    startLine: 9,
+                    endLine: 11,
+                    parentName: 'Widget.constructor',
+                });
+                expect(findFn('app/src/instrumented.js', 'hotPath')).toMatchObject({
+                    instrumented: false,
+                    functionId: undefined,
+                    startLine: 18,
+                    endLine: 23,
+                });
+                expect(findFn('app/src/instrumented.js', 'innerHelper')).toMatchObject({
+                    instrumented: true,
+                    functionId: hashFunctionId('app/src/instrumented.js;hotPath/innerHelper'),
+                    startLine: 19,
+                    endLine: 21,
+                    parentName: 'hotPath',
+                });
+
+                // Repo-local file excluded from instrumentation still reports all functions as uninstrumented.
+                expect(findFn('app/src/excluded.js', 'outerExcluded')).toMatchObject({
+                    instrumented: false,
+                    functionId: undefined,
+                    startLine: 1,
+                    endLine: 6,
+                    parentName: undefined,
+                });
+                expect(findFn('app/src/excluded.js', 'innerExcluded')).toMatchObject({
+                    instrumented: false,
+                    functionId: undefined,
+                    startLine: 2,
+                    endLine: 4,
+                    parentName: 'outerExcluded',
+                });
+
+                // Repo-local JS/TS files outside a narrower `fileExtensions` filter still report
+                // their functions as uninstrumented.
+                expect(findFn('app/src/helper.mjs', 'formatMjs')).toMatchObject({
+                    instrumented: false,
+                    functionId: undefined,
+                    startLine: 1,
+                    endLine: 3,
+                    parentName: undefined,
+                });
+
+                // Uninstrumented-only repo files still receive chunk debug IDs when chunks carry them.
+                const excludedModule = table?.scopes.find(
+                    (scope) => scope.source_file === 'app/src/excluded.js',
+                );
+                expect(excludedModule?.language_specifics?.chunk_debug_ids?.length).toBeGreaterThan(
+                    0,
+                );
+
+                // Third-party node_modules functions must still be excluded from the symbol table.
+                const vendorFunctions = functions.filter((fn) =>
+                    fn.sourceFile.includes('node_modules'),
+                );
+                expect(vendorFunctions).toEqual([]);
+            },
+        );
+
+        test('Should recover exact uninstrumented symbols from a Rollup cache warmed without symbol collection.', async () => {
+            if (!BUNDLERS.some(({ name }) => name === 'rollup')) {
+                return;
+            }
+
+            const subsetAppDir = path.resolve(subsetDir, APP_DIR);
+            const outDir = getOutDir(subsetAppDir, 'rollup-cold-to-warm');
+            const dumpPath = path.resolve(subsetDir, 'symbol-table-cold-to-warm.rollup.json');
+            let cache: RollupCache | undefined;
+            let transformedIds: string[] = [];
+            const recordTransforms = {
+                name: 'record-transforms-cold-to-warm',
+                transform(_code: string, id: string) {
+                    transformedIds.push(id);
+                    return null;
+                },
+            };
+
+            const subsetOverrides: Partial<Options> = {
+                ...PLUGIN_OVERRIDES,
+                liveDebugger: {
+                    include: ['**/instrumented.js'],
+                    exclude: [...helpers.exclude, '**/excluded.js'],
+                    fileExtensions: ['.js'],
+                },
+            };
+
+            const runRollupBuild = async () => {
+                const plugin = datadogRollupPlugin({
+                    ...defaultPluginOptions,
+                    ...subsetOverrides,
+                });
+                const config = configRollup({
+                    workingDir: subsetAppDir,
+                    outDir,
+                    entry: { main: './src/entry.js' },
+                    plugins: [recordTransforms, plugin],
+                });
+                const { output } = config;
+                if (!output || Array.isArray(output)) {
+                    throw new Error('Expected a single Rollup output.');
+                }
+                const bundle = await rollup({ ...config, cache });
+                cache = bundle.cache;
+                await bundle.write(output);
+                await bundle.close();
+                return [];
+            };
+
+            // Cold build WITHOUT symbol table enabled (neither upload nor dump).
+            delete process.env[SYMBOL_TABLE_PATH_ENV];
+            await runRollupBuild();
+            expect(transformedIds.length).toBeGreaterThan(0);
+            transformedIds = [];
+
+            // Warm build WITH symbol table dump reusing the cold cache.
+            const warmTable = await buildWithSymbolTable(dumpPath, runRollupBuild);
+            expect(transformedIds).toEqual([]);
+
+            const warmFunctions = flattenScopes(warmTable.scopes);
+            const findWarm = (sourceFile: string, name: string) =>
+                warmFunctions.find((fn) => fn.sourceFile === sourceFile && fn.name === name);
+
+            expect(findWarm('app/src/instrumented.js', 'step')).toMatchObject({
+                instrumented: false,
+                functionId: undefined,
+                startLine: 2,
+                endLine: 4,
+                parentName: 'calculate',
+            });
+            expect(findWarm('app/src/instrumented.js', 'Widget.constructor')).toMatchObject({
+                instrumented: false,
+                functionId: undefined,
+                startLine: 8,
+                endLine: 12,
+            });
+            expect(findWarm('app/src/excluded.js', 'outerExcluded')).toMatchObject({
+                instrumented: false,
+                functionId: undefined,
+                startLine: 1,
+                endLine: 6,
+            });
+            expect(findWarm('app/src/helper.mjs', 'formatMjs')).toMatchObject({
+                instrumented: false,
+                functionId: undefined,
+                startLine: 1,
+                endLine: 3,
+            });
+        }, 120000);
     });
 });

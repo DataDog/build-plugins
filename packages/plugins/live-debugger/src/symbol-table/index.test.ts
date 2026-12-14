@@ -90,6 +90,106 @@ describe('Live Debugger symbol table', () => {
             'warn',
         );
     });
+
+    test('Should include uninstrumented functions alongside instrumented chunk functions.', async () => {
+        const gitDir = path.resolve(workingDir, '.git');
+        await mkdir(gitDir);
+        const namedId = 'app/src/a.js;add';
+        const namedFunctionId = hashFunctionId(namedId);
+        const code = `function f(){let p=$dd_probes('${namedFunctionId}');try{}catch(e){$dd_throw(p,e)}}`;
+        const filepath = path.resolve(workingDir, 'dist/main.js');
+        await outputFile(filepath, code);
+
+        const table = await generateSymbolTable({
+            outputs: [{ filepath, name: 'main.js', size: code.length, type: 'js', inputs: [] }],
+            buildRoot: workingDir,
+            readableIds: new Map([[namedFunctionId, namedId]]),
+            uninstrumentedFunctions: [
+                {
+                    readableId: 'app/src/excluded.js;legacy',
+                    start: { line: 1, column: 20 },
+                    end: { line: 3, column: 1 },
+                    parentReadableId: undefined,
+                },
+            ],
+            log: getMockLogger(),
+        });
+
+        expect(table?.entries).toEqual([
+            expect.objectContaining({
+                functionId: namedFunctionId,
+                instrumented: true,
+                name: 'add',
+                sourceFile: 'app/src/a.js',
+            }),
+            expect.objectContaining({
+                functionId: undefined,
+                instrumented: false,
+                name: 'legacy',
+                sourceFile: 'app/src/excluded.js',
+                start: { line: 1, column: 20 },
+                end: { line: 3, column: 1 },
+            }),
+        ]);
+    });
+
+    test('Should filter out uninstrumented functions from modules absent from emitted chunk inputs.', async () => {
+        const gitDir = path.resolve(workingDir, '.git');
+        await mkdir(gitDir);
+        const filepath = path.resolve(workingDir, 'dist/main.js');
+        await outputFile(filepath, 'console.log("hi");');
+        const shippedAbs = path.resolve(workingDir, 'app/src/shipped.js');
+        const loaderChainAbs = `javascript/esm|/loader.js!${path.resolve(workingDir, 'app/src/loader-shipped.js')}?query|layer`;
+
+        const makeInput = (inputPath: string) => ({
+            filepath: inputPath,
+            name: path.basename(inputPath),
+            size: 10,
+            type: 'js',
+            dependencies: new Set<never>(),
+            dependents: new Set<never>(),
+        });
+
+        const table = await generateSymbolTable({
+            outputs: [
+                {
+                    filepath,
+                    name: 'main.js',
+                    size: 18,
+                    type: 'js',
+                    inputs: [makeInput(`javascript/auto|${shippedAbs}`), makeInput(loaderChainAbs)],
+                },
+            ],
+            buildRoot: workingDir,
+            readableIds: new Map(),
+            uninstrumentedFunctions: [
+                {
+                    readableId: 'app/src/shipped.js;kept',
+                    start: { line: 1, column: 10 },
+                    end: { line: 3, column: 0 },
+                    parentReadableId: undefined,
+                },
+                {
+                    readableId: 'app/src/loader-shipped.js;alsoKept',
+                    start: { line: 1, column: 10 },
+                    end: { line: 3, column: 0 },
+                    parentReadableId: undefined,
+                },
+                {
+                    readableId: 'app/src/dead.js;dropped',
+                    start: { line: 1, column: 10 },
+                    end: { line: 3, column: 0 },
+                    parentReadableId: undefined,
+                },
+            ],
+            log: getMockLogger(),
+        });
+
+        expect(table?.entries.map((entry) => `${entry.sourceFile}:${entry.name}`)).toEqual([
+            'app/src/shipped.js:kept',
+            'app/src/loader-shipped.js:alsoKept',
+        ]);
+    });
 });
 
 describe('getUploadSetup', () => {

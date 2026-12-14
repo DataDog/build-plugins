@@ -6,6 +6,9 @@ import type { SourceMapInput } from '@jridgewell/remapping';
 import type { SourceMap } from 'magic-string';
 import type { SourceMapCompact } from 'unplugin';
 
+import { mapUninstrumentedPositions } from '../symbol-table/trace-range';
+import type { TraceMappingRuntime } from '../symbol-table/trace-range';
+import type { ModuleUninstrumentedFunction } from '../symbol-table/types';
 import type { DecoratorSyntax, FunctionKind } from '../types';
 
 import type { ReadableFunctionIds } from './functionId';
@@ -24,6 +27,8 @@ export interface LiveDebuggerWorkerTask {
     filePath: string;
     repositoryRoot: string;
     hasUndefinedTopLevelThis: boolean;
+    instrument: boolean;
+    collectSymbols: boolean;
     inputMap?: SourceMapInput;
 }
 
@@ -40,12 +45,14 @@ export type InstrumentFileResult =
     | (InstrumentFileCounts & {
           unchanged: true;
           instrumentedCount: 0;
+          uninstrumentedFunctions: ModuleUninstrumentedFunction[];
       })
     | (InstrumentFileCounts & {
           unchanged: false;
           code: string;
           map?: SourceMapCompact | SourceMap;
           readableIds: ReadableFunctionIds;
+          uninstrumentedFunctions: ModuleUninstrumentedFunction[];
           mapComposeError?: string;
       });
 
@@ -59,6 +66,7 @@ export function instrumentFile(
     task: LiveDebuggerWorkerTask,
     options: LiveDebuggerWorkerInitData,
     remappingFn: RemappingFn,
+    traceMapping: TraceMappingRuntime,
 ): InstrumentFileResult {
     const result = transformCode({
         code: task.code,
@@ -70,11 +78,24 @@ export function instrumentFile(
         decorators: options.decorators,
         exceptionReplay: options.exceptionReplay,
         hasUndefinedTopLevelThis: task.hasUndefinedTopLevelThis,
+        instrument: task.instrument,
+        collectSymbols: task.collectSymbols,
     });
+
+    const uninstrumentedFunctions =
+        task.collectSymbols && result.uninstrumentedFunctions.length > 0
+            ? mapUninstrumentedPositions(
+                  result.uninstrumentedFunctions,
+                  task.code,
+                  task.inputMap,
+                  traceMapping,
+              )
+            : [];
 
     if (result.instrumentedCount === 0) {
         return {
             unchanged: true,
+            uninstrumentedFunctions,
             failedCount: result.failedCount,
             instrumentedCount: 0,
             skippedByCommentCount: result.skippedByCommentCount,
@@ -102,6 +123,7 @@ export function instrumentFile(
         code: result.code,
         map: composedMap,
         readableIds: result.readableIds,
+        uninstrumentedFunctions,
         mapComposeError,
         failedCount: result.failedCount,
         instrumentedCount: result.instrumentedCount,

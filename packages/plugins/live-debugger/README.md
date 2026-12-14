@@ -353,7 +353,7 @@ liveDebugger: {
 
 ## Symbol upload
 
-To let you add logpoints to your browser application, Live Debugger needs to know which functions each build contains. After each production build, the plugin uploads nonsensitive symbols and metadata to Datadog: the names of the instrumented functions, the files they're in, and their line numbers.
+To let you add logpoints to your browser application, Live Debugger needs to know which functions each build contains and which ones are instrumented. After each production build, the plugin uploads nonsensitive symbols and metadata to Datadog: the names of the functions in your repository's modules, the files they're in, their line numbers, and whether each function is instrumented.
 
 The upload needs:
 

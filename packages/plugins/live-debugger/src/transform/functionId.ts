@@ -219,16 +219,21 @@ function getClassName(classPath: BabelPath<t.Class>, typesModule: BabelTypesModu
     return getAssignedName(classPath.parent, typesModule);
 }
 
+// Live Debugger wraps returned/expression-body values in `$dd_rv<N>` temporaries; ignore them if
+// already-instrumented code is parsed again (for example during warm-cache symbol recovery).
+const SYNTHETIC_RETURN_VAR_RX = /^\$dd_rv\d+$/;
+
 // Name of a function or class from what it's assigned to.
 function getAssignedName(parent: t.Node, typesModule: BabelTypesModule): string | null {
     // Variable declaration: const foo = () => {}
     if (typesModule.isVariableDeclarator(parent) && typesModule.isIdentifier(parent.id)) {
-        return parent.id.name;
+        return SYNTHETIC_RETURN_VAR_RX.test(parent.id.name) ? null : parent.id.name;
     }
 
     // Assignment: foo = () => {} or obj.foo = () => {}
     if (typesModule.isAssignmentExpression(parent)) {
-        return getAssignmentTargetName(parent.left, typesModule);
+        const name = getAssignmentTargetName(parent.left, typesModule);
+        return name && SYNTHETIC_RETURN_VAR_RX.test(name) ? null : name;
     }
 
     // Object property: { foo: () => {} }

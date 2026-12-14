@@ -6,7 +6,7 @@ import { hashFunctionId } from '../transform/functionId';
 
 import { serializeSymbolTable } from './serialize';
 import { buildSymbolTable } from './table';
-import type { ChunkFunction, ChunkFunctions } from './types';
+import type { ChunkFunction, ChunkFunctions, ModuleUninstrumentedFunction } from './types';
 
 const DEBUG_ID_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const DEBUG_ID_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -35,7 +35,19 @@ const getFunction = (
     };
 };
 
-const toReadableId = (functionId: string) => READABLE_IDS.get(functionId) ?? functionId;
+const toReadableId = (functionId: string | undefined) =>
+    functionId ? READABLE_IDS.get(functionId) ?? functionId : undefined;
+
+const getUninstrumented = (
+    readableId: string,
+    lines: [number, number] | undefined,
+    parentReadableId?: string,
+): ModuleUninstrumentedFunction => ({
+    readableId,
+    start: lines ? { line: lines[0], column: 0 } : undefined,
+    end: lines ? { line: lines[1], column: 0 } : undefined,
+    parentReadableId,
+});
 
 // A function that a version of the plugin from before the hashes instrumented.
 const getLegacyFunction = (readableId: string, lines: [number, number]): ChunkFunction => ({
@@ -213,6 +225,148 @@ describe('buildSymbolTable', () => {
         expect(inlined.parentKey).toBeUndefined();
         expect(inner.parentKey).toBe(outer.key);
     });
+
+    test('Should merge uninstrumented functions and keep instrumented precedence on duplicates.', () => {
+        const chunks = [getChunk(DEBUG_ID_A, [getFunction('app/src/a.js;add', [1, 3])])];
+        const uninstrumented = [
+            // Duplicate of the instrumented function at the same location.
+            getUninstrumented('app/src/a.js;add', [1, 3]),
+            // Uninstrumented function in the same file.
+            getUninstrumented('app/src/a.js;gen', [5, 8]),
+            // Uninstrumented function in an excluded file.
+            getUninstrumented('app/src/excluded.js;legacy', [1, 4]),
+            // Outside repository and invalid IDs should still be left out.
+            getUninstrumented('../outside/a.js;nope', [1, 2]),
+            getUninstrumented('invalid-id', [1, 2]),
+        ];
+
+        const result = buildSymbolTable(chunks, READABLE_IDS, uninstrumented);
+        const summary = result.table.entries.map((entry) => ({
+            sourceFile: entry.sourceFile,
+            name: entry.name,
+            instrumented: entry.instrumented,
+            hasFunctionId: entry.functionId !== undefined,
+        }));
+
+        expect(summary).toEqual([
+            { sourceFile: 'app/src/a.js', name: 'add', instrumented: true, hasFunctionId: true },
+            { sourceFile: 'app/src/a.js', name: 'gen', instrumented: false, hasFunctionId: false },
+            {
+                sourceFile: 'app/src/excluded.js',
+                name: 'legacy',
+                instrumented: false,
+                hasFunctionId: false,
+            },
+        ]);
+        expect([...result.outsideModulePaths]).toEqual(['../outside/a.js']);
+        expect([...result.invalidReadableIds]).toEqual(['invalid-id']);
+    });
+
+    test('Should resolve nesting across instrumented and uninstrumented functions.', () => {
+        const chunks = [
+            getChunk(DEBUG_ID_A, [
+                // Instrumented outer containing uninstrumented middle containing instrumented inner.
+                getFunction('app/src/a.js;outer', [1, 20]),
+                getFunction('app/src/a.js;outer/mid/inner', [5, 8], 0),
+                // Instrumented callback inside an uninstrumented class constructor.
+                getFunction('app/src/b.js;Widget.constructor/onClick', [4, 6]),
+            ]),
+        ];
+        const uninstrumented = [
+            getUninstrumented('app/src/a.js;outer/mid', [3, 12], 'app/src/a.js;outer'),
+            getUninstrumented('app/src/a.js;outer/mid/helper', [9, 11], 'app/src/a.js;outer/mid'),
+            getUninstrumented('app/src/b.js;Widget.constructor', [2, 9]),
+        ];
+
+        const { table } = buildSymbolTable(chunks, READABLE_IDS, uninstrumented);
+        const keyToName = new Map(table.entries.map((entry) => [entry.key, entry.name]));
+        const parents = Object.fromEntries(
+            table.entries.map((entry) => [
+                `${entry.sourceFile}:${entry.name}`,
+                entry.parentKey ? keyToName.get(entry.parentKey) : undefined,
+            ]),
+        );
+
+        expect(parents).toEqual({
+            'app/src/a.js:outer': undefined,
+            'app/src/a.js:mid': 'outer',
+            'app/src/a.js:inner': 'mid',
+            'app/src/a.js:helper': 'mid',
+            'app/src/b.js:Widget.constructor': undefined,
+            'app/src/b.js:onClick': 'Widget.constructor',
+        });
+    });
+
+    test('Should only drop unlocated copies of the same uninstrumented function.', () => {
+        const uninstrumented = [
+            getUninstrumented('app/src/a.js;first', undefined),
+            getUninstrumented('app/src/a.js;first', [1, 3]),
+            getUninstrumented('app/src/a.js;second', undefined),
+        ];
+
+        const { table } = buildSymbolTable([], READABLE_IDS, uninstrumented);
+        const entries = table.entries.map((entry) => ({
+            name: entry.name,
+            located: Boolean(entry.start),
+        }));
+
+        expect(entries).toEqual([
+            { name: 'first', located: true },
+            { name: 'second', located: false },
+        ]);
+    });
+
+    test('Should deduplicate overlapping uninstrumented copies of an instrumented function.', () => {
+        const chunks = [
+            getChunk(DEBUG_ID_A, [
+                // End column or line slightly shifted by minifier/sourcemap.
+                {
+                    functionId: hashFunctionId('app/src/a.js;add'),
+                    start: { line: 1, column: 18 },
+                    end: { line: 5, column: 0 },
+                    parentIndex: undefined,
+                },
+            ]),
+        ];
+        const uninstrumented = [
+            {
+                readableId: 'app/src/a.js;add',
+                start: { line: 1, column: 18 },
+                end: { line: 5, column: 1 },
+                parentReadableId: undefined,
+            },
+            {
+                readableId: 'app/src/a.js;add',
+                start: undefined,
+                end: undefined,
+                parentReadableId: undefined,
+            },
+        ];
+
+        const { table } = buildSymbolTable(chunks, READABLE_IDS, uninstrumented);
+
+        expect(table.entries).toHaveLength(1);
+        expect(table.entries[0]).toMatchObject({
+            name: 'add',
+            instrumented: true,
+        });
+    });
+
+    test('Should attach chunk debug IDs to uninstrumented-only files via chunk sourceFiles and omit empty debug IDs.', () => {
+        const chunkWithSources = {
+            ...getChunk(DEBUG_ID_A, [getFunction('app/src/a.js;add', [1, 5])]),
+            sourceFiles: ['app/src/a.js', 'app/src/excluded.js'],
+        };
+        const uninstrumented = [getUninstrumented('app/src/excluded.js;legacy', [1, 6])];
+
+        const { table } = buildSymbolTable([chunkWithSources], READABLE_IDS, uninstrumented);
+        expect(table.chunkDebugIds).toEqual([DEBUG_ID_A]);
+        expect(table.fileChunkDebugIds?.get('app/src/excluded.js')).toEqual([DEBUG_ID_A]);
+
+        const { table: emptyChunkTable } = buildSymbolTable([], READABLE_IDS, uninstrumented);
+        expect(emptyChunkTable.chunkDebugIds).toBeUndefined();
+        expect(emptyChunkTable.fileChunkDebugIds).toBeUndefined();
+    });
 });
 
 describe('serializeSymbolTable', () => {
@@ -244,6 +398,7 @@ describe('serializeSymbolTable', () => {
                             source_file: 'app/src/a.js',
                             language_specifics: {
                                 function_id: hashFunctionId('app/src/a.js;unmapped'),
+                                instrumented: true,
                             },
                         },
                     ],
@@ -262,6 +417,7 @@ describe('serializeSymbolTable', () => {
                             end_line: 8,
                             language_specifics: {
                                 function_id: hashFunctionId('app/src/b.js;outer'),
+                                instrumented: true,
                             },
                             scopes: [
                                 {
@@ -274,6 +430,7 @@ describe('serializeSymbolTable', () => {
                                         function_id: hashFunctionId(
                                             'app/src/b.js;outer/<anonymous>#1',
                                         ),
+                                        instrumented: true,
                                     },
                                 },
                             ],
@@ -286,6 +443,72 @@ describe('serializeSymbolTable', () => {
                             end_line: 12,
                             language_specifics: {
                                 function_id: hashFunctionId('app/src/b.js;Cart.size:get'),
+                                instrumented: true,
+                            },
+                        },
+                    ],
+                },
+            ],
+        });
+    });
+
+    test('Should serialize uninstrumented functions with instrumented: false and no function_id.', () => {
+        const chunks = [getChunk(DEBUG_ID_A, [getFunction('app/src/a.js;add', [1, 5])])];
+        const uninstrumented = [
+            getUninstrumented('app/src/a.js;add/gen', [2, 4], 'app/src/a.js;add'),
+            getUninstrumented('app/src/excluded.js;legacy', [1, 6]),
+        ];
+        const { table } = buildSymbolTable(chunks, READABLE_IDS, uninstrumented);
+
+        expect(serializeSymbolTable(table, '1.0.0')).toEqual({
+            language: 'browser',
+            version: '1.0.0',
+            chunk_debug_ids: [DEBUG_ID_A],
+            scopes: [
+                {
+                    scope_type: 'MODULE',
+                    name: 'app/src/a.js',
+                    source_file: 'app/src/a.js',
+                    language_specifics: { chunk_debug_ids: [DEBUG_ID_A] },
+                    scopes: [
+                        {
+                            scope_type: 'FUNCTION',
+                            name: 'add',
+                            source_file: 'app/src/a.js',
+                            start_line: 1,
+                            end_line: 5,
+                            language_specifics: {
+                                function_id: hashFunctionId('app/src/a.js;add'),
+                                instrumented: true,
+                            },
+                            scopes: [
+                                {
+                                    scope_type: 'FUNCTION',
+                                    name: 'gen',
+                                    source_file: 'app/src/a.js',
+                                    start_line: 2,
+                                    end_line: 4,
+                                    language_specifics: {
+                                        instrumented: false,
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                },
+                {
+                    scope_type: 'MODULE',
+                    name: 'app/src/excluded.js',
+                    source_file: 'app/src/excluded.js',
+                    scopes: [
+                        {
+                            scope_type: 'FUNCTION',
+                            name: 'legacy',
+                            source_file: 'app/src/excluded.js',
+                            start_line: 1,
+                            end_line: 6,
+                            language_specifics: {
+                                instrumented: false,
                             },
                         },
                     ],
