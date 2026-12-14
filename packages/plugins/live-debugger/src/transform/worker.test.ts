@@ -82,6 +82,7 @@ describe('live-debugger built worker', () => {
             honorSkipComments: true,
             functionTypes: undefined,
             namedOnly: true,
+            minFunctionSize: 0,
             decorators: 'legacy',
             exceptionReplay: false,
         };

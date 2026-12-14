@@ -104,6 +104,16 @@ export const validateOptions = (config: Options, log: Logger): LiveDebuggerOptio
         errors.push(`${red('namedOnly')} must be a boolean`);
     }
 
+    // Validate minFunctionSize option
+    if (
+        pluginConfig.minFunctionSize !== undefined &&
+        (typeof pluginConfig.minFunctionSize !== 'number' ||
+            !Number.isInteger(pluginConfig.minFunctionSize) ||
+            pluginConfig.minFunctionSize < 0)
+    ) {
+        errors.push(`${red('minFunctionSize')} must be a non-negative integer`);
+    }
+
     // Validate decorators option
     if (
         pluginConfig.decorators !== undefined &&
@@ -144,6 +154,7 @@ export const validateOptions = (config: Options, log: Logger): LiveDebuggerOptio
         honorSkipComments: pluginConfig.honorSkipComments ?? true,
         functionTypes: pluginConfig.functionTypes,
         namedOnly: pluginConfig.namedOnly ?? false,
+        minFunctionSize: pluginConfig.minFunctionSize ?? 0,
         decorators: pluginConfig.decorators ?? 'legacy',
         exceptionReplay: pluginConfig.exceptionReplay ?? false,
     };

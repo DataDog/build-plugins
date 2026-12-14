@@ -90,3 +90,93 @@ export function canInstrumentFunction(
 
     return true;
 }
+
+/**
+ * Whether a function body has fewer than `minSize` own runtime AST nodes.
+ *
+ * Counts AST nodes inside `functionNode.body` (excluding the outer `BlockStatement` wrapper so an
+ * empty `{}` body has size 0), stopping early once `minSize` is reached. Nested functions count as
+ * 1 node without descending into their own parameters or bodies, and TypeScript type-only nodes
+ * are skipped (unwrapping runtime expression wrappers like `as`, `satisfies`, and `!`) so verbose
+ * type annotations don't inflate a function's size.
+ */
+export function isFunctionSmallerThan(
+    functionNode: t.Function,
+    minSize: number,
+    typesModule: BabelTypesModule,
+): boolean {
+    if (minSize <= 0) {
+        return false;
+    }
+
+    const body = functionNode.body;
+    const stack: t.Node[] = typesModule.isBlockStatement(body) ? [...body.body] : [body];
+    let count = 0;
+
+    while (stack.length > 0) {
+        const node = stack.pop()!;
+
+        if (
+            typesModule.isTSAsExpression(node) ||
+            typesModule.isTSSatisfiesExpression(node) ||
+            typesModule.isTSNonNullExpression(node) ||
+            typesModule.isTSTypeAssertion(node) ||
+            typesModule.isTSInstantiationExpression(node)
+        ) {
+            stack.push(node.expression);
+            continue;
+        }
+
+        // Count runtime TypeScript enums and namespaces (`!node.declare`), skipping erased type
+        // nodes. (`const enum` and type-only namespaces are still counted as a small overcount.)
+        if (typesModule.isTSEnumDeclaration(node) || typesModule.isTSModuleDeclaration(node)) {
+            if (node.declare) {
+                continue;
+            }
+        } else {
+            const nodeType: string = node.type;
+            if (
+                nodeType.startsWith('TS') &&
+                !typesModule.isTSEnumMember(node) &&
+                !typesModule.isTSModuleBlock(node) &&
+                nodeType !== 'TSEnumBody'
+            ) {
+                continue;
+            }
+        }
+
+        count++;
+        if (count >= minSize) {
+            return false;
+        }
+
+        // Count nested functions as a single expression/declaration in the enclosing function,
+        // without attributing their own body size to the enclosing function.
+        if (typesModule.isFunction(node)) {
+            continue;
+        }
+
+        const keys = typesModule.VISITOR_KEYS[node.type];
+        if (!keys) {
+            continue;
+        }
+
+        for (const key of keys) {
+            const child: unknown = Reflect.get(node, key);
+            if (!child) {
+                continue;
+            }
+            if (Array.isArray(child)) {
+                for (const item of child) {
+                    if (typesModule.isNode(item)) {
+                        stack.push(item);
+                    }
+                }
+            } else if (typesModule.isNode(child)) {
+                stack.push(child);
+            }
+        }
+    }
+
+    return true;
+}
