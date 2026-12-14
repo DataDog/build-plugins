@@ -23,7 +23,7 @@ interface CatchCall {
     functionId: string;
     error: unknown;
     handle: unknown;
-    args: Record<string, unknown> | 0 | undefined;
+    args: Record<string, unknown> | unknown[] | 0 | undefined;
     self: unknown;
 }
 
@@ -103,7 +103,7 @@ const runInstrumented = (
                     return (
                         error: unknown,
                         invocationHandle: unknown,
-                        args?: Record<string, unknown> | 0,
+                        args?: Record<string, unknown> | unknown[] | 0,
                         self?: unknown,
                     ) => {
                         catchCalls.push({
@@ -208,6 +208,16 @@ describe('Exception Replay catch hook', () => {
         expect(catchCalls[0].args).toEqual({ e: 42 });
         expect(catchCalls[0].error).toBe(output.error);
         expect(catchCalls[0].handle).toBe(handle);
+    });
+
+    it('should always pass a named object literal to $dc so redaction runs without SymDB', () => {
+        const { catchCalls } = runInstrumented(
+            'function login(username, api_key) { throw new Error("unauthorized"); }',
+            'try { login("alice", "sk-secret"); } catch {}',
+        );
+
+        expect(catchCalls).toHaveLength(1);
+        expect(catchCalls[0].args).toEqual({ username: 'alice', api_key: 'sk-secret' });
     });
 
     it('should report rejections of async functions', async () => {

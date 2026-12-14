@@ -132,10 +132,10 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.([a, b], this);
     try {
         const sum = a + b;
-        return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
+        return $dd_p0 ? $dd_p0(sum, [sum]) : sum;
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
@@ -368,7 +368,7 @@ liveDebugger: {
 
 ## Symbol upload
 
-To let you add logpoints to your browser application, Live Debugger needs to know which functions each build contains. After each production build, the plugin uploads nonsensitive symbols and metadata to Datadog: the names of the instrumented functions, the files they're in, and their line numbers.
+To let you add logpoints to your browser application, Live Debugger needs to know which functions each build contains. After each production build, the plugin uploads nonsensitive symbols and metadata to Datadog: the names of the instrumented functions, the files they're in, their line numbers, and their parameter and local variable names.
 
 The upload needs:
 
@@ -410,7 +410,7 @@ The instrumented code reads two runtime globals provided by the **Datadog Browse
 Every instrumented function guards its `$dd` lookup on `globalThis.$dd`:
 
 ```javascript
-let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.([a, b], this);
 ```
 
 This ensures that instrumented code never crashes, even if the SDK has not been loaded. Without the SDK, `globalThis.$dd` is `undefined`, so `$dd_p0` is `undefined` and all return and throw hooks are skipped. The Exception Replay catch hook has its own `globalThis.$dc` guard, so it's skipped until the SDK defines it.

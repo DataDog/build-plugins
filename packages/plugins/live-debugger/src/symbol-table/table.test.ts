@@ -303,4 +303,54 @@ describe('serializeSymbolTable', () => {
         expect(payload).not.toHaveProperty('chunk_debug_ids');
         expect(payload.scopes[0]).not.toHaveProperty('language_specifics');
     });
+
+    test('Should serialize explicit param_names and local_names arrays (including empty) when present and omit for legacy entries.', () => {
+        const addFn = getFunction('app/src/a.js;add', [1, 3]);
+        const noopFn = getFunction('app/src/a.js;noop', [5, 6]);
+        const legacyFn = getFunction('app/src/a.js;legacy', [8, 9]);
+        const functionVariables = new Map([
+            [addFn.functionId, { params: ['a', 'b'], locals: ['sum'] }],
+            [noopFn.functionId, { params: [], locals: [] }],
+        ]);
+        const chunks = [getChunk(DEBUG_ID_A, [addFn, noopFn, legacyFn])];
+        const { table } = buildSymbolTable(chunks, READABLE_IDS, functionVariables);
+        const payload = serializeSymbolTable(table, '1.0.0');
+
+        expect(payload.scopes[0].scopes).toEqual([
+            {
+                scope_type: 'FUNCTION',
+                name: 'add',
+                source_file: 'app/src/a.js',
+                start_line: 1,
+                end_line: 3,
+                language_specifics: {
+                    function_id: addFn.functionId,
+                    param_names: ['a', 'b'],
+                    local_names: ['sum'],
+                },
+            },
+            {
+                scope_type: 'FUNCTION',
+                name: 'noop',
+                source_file: 'app/src/a.js',
+                start_line: 5,
+                end_line: 6,
+                language_specifics: {
+                    function_id: noopFn.functionId,
+                    param_names: [],
+                    local_names: [],
+                },
+            },
+            {
+                scope_type: 'FUNCTION',
+                name: 'legacy',
+                source_file: 'app/src/a.js',
+                start_line: 8,
+                end_line: 9,
+                language_specifics: {
+                    function_id: legacyFn.functionId,
+                },
+            },
+        ]);
+    });
 });

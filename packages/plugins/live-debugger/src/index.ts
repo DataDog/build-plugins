@@ -152,7 +152,11 @@ export const getLiveDebuggerPlugin = (
             });
         }
 
-        const meta = symbolTable.keepReadableIds(buildContext, result.readableIds);
+        const meta = symbolTable.keepReadableIds(
+            buildContext,
+            result.readableIds,
+            result.functionVariables,
+        );
 
         // unplugin passes `meta` on to Rollup and Vite, though its type doesn't list it.
         const transformed = {

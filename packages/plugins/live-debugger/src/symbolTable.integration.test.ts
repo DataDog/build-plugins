@@ -30,7 +30,7 @@ import { rollup } from 'rollup';
 import { gunzipSync } from 'zlib';
 
 import { SYMBOL_TABLE_PATH_ENV } from './constants';
-import { viteWorkerReadableIds } from './symbol-table/readable-ids';
+import { viteWorkerFunctionVariables, viteWorkerReadableIds } from './symbol-table/readable-ids';
 import type { SymbolTablePayload, SymDbScope } from './symbol-table/serialize';
 import { hashFunctionId } from './transform/functionId';
 
@@ -43,6 +43,8 @@ type TableFunction = {
     startLine: number | undefined;
     endLine: number | undefined;
     parentName: string | undefined;
+    paramNames: string[] | undefined;
+    localNames: string[] | undefined;
 };
 
 // The repository root holds the git marker, the build root is its `app` directory.
@@ -240,6 +242,8 @@ const flattenScopes = (
             startLine: scope.start_line,
             endLine: scope.end_line,
             parentName,
+            paramNames: scope.language_specifics?.param_names,
+            localNames: scope.language_specifics?.local_names,
         };
         const children = flattenScopes(scope.scopes, scope.name);
         return [tableFunction, ...children];
@@ -611,6 +615,21 @@ describe('Live Debugger symbol table', () => {
             expect(virtualSourceFiles).toEqual([]);
         });
 
+        test('Should include explicit parameter and local names in declaration order for positional argument decoding.', () => {
+            expect(getFunction('app/src/math.js', 'add')).toMatchObject({
+                paramNames: ['a', 'b'],
+                localNames: ['double'],
+            });
+            expect(getFunction('app/src/math.js', 'double')).toMatchObject({
+                paramNames: ['value'],
+                localNames: [],
+            });
+            expect(getFunction('packages/peer/index.js', 'peerHello')).toMatchObject({
+                paramNames: [],
+                localNames: [],
+            });
+        });
+
         test('Should not write the symbol table to the output directory.', () => {
             const contents = outputContents[bundlerName] ?? [];
             expect(contents.length).toBeGreaterThan(0);
@@ -676,6 +695,8 @@ describe('Live Debugger symbol table', () => {
                     name: 'add',
                     startLine: 1,
                     endLine: 6,
+                    paramNames: ['a', 'b'],
+                    localNames: ['double'],
                 }),
             );
             // Not the whole table: Rspack's persistent cache changes the chunks' content hashes,
@@ -711,8 +732,9 @@ describe('Live Debugger symbol table', () => {
                 enableGit: false,
                 liveDebugger: {},
             });
-            // The other cases' worker builds fill the same map.
+            // The other cases' worker builds fill the same maps.
             viteWorkerReadableIds.clear();
+            viteWorkerFunctionVariables.clear();
 
             workerTable = await buildWithSymbolTable(dumpPath, async () => {
                 const pagePlugin = getPlugin();
@@ -745,6 +767,8 @@ describe('Live Debugger symbol table', () => {
                     functionId: workerFunctionId,
                     sourceFile: 'app/src/worker.js',
                     name: 'onMessage',
+                    paramNames: ['event'],
+                    localNames: [],
                 }),
             );
             expect(functions).toContainEqual(
@@ -900,8 +924,9 @@ describe('Live Debugger symbol table', () => {
                 });
                 const getWorkerPlugin = () =>
                     workerPlugin === 'shared' ? pagePlugin : getPlugin();
-                // Other builds' workers fill the same map.
+                // Other builds' workers fill the same maps.
                 viteWorkerReadableIds.clear();
+                viteWorkerFunctionVariables.clear();
                 // eslint-disable-next-line no-await-in-loop
                 const { errors } = await buildWithVite({
                     ...config,

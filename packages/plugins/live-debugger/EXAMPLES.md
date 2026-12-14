@@ -10,7 +10,7 @@ A few conventions used throughout:
 -   `globalThis.$dd?.<id>` and `globalThis.$dc?.<id>` use the function's 12-character identifier ID (see [Function IDs](#function-ids)).
 -   Examples show the default ES2020 optional-chaining output (`?.`); on build targets that don't preserve optional chaining, the plugin emits an equivalent ES2015 `&&` fallback.
 -   The per-function locals carry a numeric suffix (`$dd_p0`, and `$dd_rv0` only when a non-atomic return expression needs a temporary); the index increments for each instrumented function in a file.
--   The captured-arguments object literal (e.g. `{a, b}`) is passed to `globalThis.$dd?.<id>?.(...)` when the function has parameters, and is evaluated only when a probe is active for that function so dormant calls allocate nothing. Exit hooks only receive reassigned parameters again (merged with in-scope locals into one `frame` object; see [Reassigned parameters](#reassigned-parameters)).
+-   The captured-arguments array literal (e.g. `[a, b]`) is passed to `globalThis.$dd?.<id>?.(...)` when the function has parameters, and is evaluated only when a probe is active for that function so dormant calls allocate nothing. Exit hooks pass a positional `frame` array with in-scope locals first and any reassigned parameters after (using sparse holes for out-of-scope slots and trimming trailing holes; see [Reassigned parameters](#reassigned-parameters)). The uploaded symbol table carries each function's `param_names` and `local_names` so the Browser Debugger SDK reconstructs variable names at runtime.
 -   Indentation below is reformatted for readability; the real output preserves the original source layout.
 
 ## Table of content <!-- #omit in toc -->
@@ -41,7 +41,7 @@ A few conventions used throughout:
 
 The most common shape: parameters, a local variable, and an explicit `return`. Because `sum` is an
 atomic identifier, no `$dd_rv0` temporary is needed; the value is passed directly to the callable
-invocation handle `$dd_p0` alongside in-scope locals (`{sum}`).
+invocation handle `$dd_p0` alongside in-scope locals (`[sum]`).
 
 ```js
 // Before
@@ -52,10 +52,10 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.([a, b], this);
     try {
         const sum = a + b;
-        return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
+        return $dd_p0 ? $dd_p0(sum, [sum]) : sum;
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
@@ -71,7 +71,7 @@ const double = (x) => x * 2;
 
 // After
 const double = (x) => {
-    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.([x], this), $dd_rv0;
     try {
         return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -89,7 +89,7 @@ const getObj = (x) => ({key: x});
 
 // After
 const getObj = (x) => {
-    let $dd_p0 = globalThis.$dd?.U45GEOujVmKx?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GEOujVmKx?.([x], this), $dd_rv0;
     try {
         return ($dd_rv0 = {key: x}, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -118,7 +118,7 @@ function getTime() {
 ## Function with no parameters but local variables
 
 When there are no parameters but there are locals to capture, entry still passes `0` for `args`,
-and the captured locals (`{now}`) follow the return value. Because `now` is an atomic identifier,
+and the captured locals (`[now]`) follow the return value. Because `now` is an atomic identifier,
 no `$dd_rv0` temporary is emitted.
 
 ```js
@@ -133,7 +133,7 @@ function getTime() {
     let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this);
     try {
         const now = Date.now();
-        return $dd_p0 ? $dd_p0(now, {now}) : now;
+        return $dd_p0 ? $dd_p0(now, [now]) : now;
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
@@ -151,7 +151,7 @@ function log(msg) {
 
 // After
 function log(msg) {
-    let $dd_p0 = globalThis.$dd?.U45GEFn5bUCG?.({msg}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEFn5bUCG?.([msg], this);
     try {
         console.log(msg);
         $dd_p0?.();
@@ -175,7 +175,7 @@ function earlyExit(x) {
 
 // After
 function earlyExit(x) {
-    let $dd_p0 = globalThis.$dd?.U45GEkcoJpRv?.({x}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEkcoJpRv?.([x], this);
     try {
         if (!x) {
             return $dd_p0?.();
@@ -213,7 +213,7 @@ function abs(x) {
 
 // After
 function abs(x) {
-    let $dd_p0 = globalThis.$dd?.U45GECZWZ5Lk?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GECZWZ5Lk?.([x], this), $dd_rv0;
     try {
         if (x < 0) {
             return ($dd_rv0 = x * -1, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
@@ -240,7 +240,7 @@ function sign(x) {
 
 // After
 function sign(x) {
-    let $dd_p0 = globalThis.$dd?.U45GEJNmO5lc?.({x}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEJNmO5lc?.([x], this);
     try {
         if (x > 0) {
             return $dd_p0 ? $dd_p0(1) : 1;
@@ -255,7 +255,8 @@ function sign(x) {
 
 Local capture respects scope: only variables that are already declared (and not in their
 temporal dead zone) at the exit point are captured. The early `return 1` captures nothing,
-while the later `return later` captures `{later}`.
+while the later `return later` captures `[later]`. Earlier undeclared slots in the frame array
+become sparse holes (e.g. `[, later]`), and trailing holes are trimmed.
 
 ```js
 // Before
@@ -269,13 +270,13 @@ function f(flag) {
 
 // After
 function f(flag) {
-    let $dd_p0 = globalThis.$dd?.U45GEuYzAPjh?.({flag}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEuYzAPjh?.([flag], this);
     try {
         if (flag) {
             return $dd_p0 ? $dd_p0(1) : 1;
         }
         const later = 2;
-        return $dd_p0 ? $dd_p0(later, {later}) : later;
+        return $dd_p0 ? $dd_p0(later, [later]) : later;
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
@@ -283,10 +284,11 @@ function f(flag) {
 ## Reassigned parameters
 
 When a function may give a parameter a new value, only the reassigned parameters are included in
-the exit `frame` object (alongside any in-scope locals) and passed to `$ddt`. The SDK partitions
-`frame` keys against the entry arguments so the snapshot shows their updated values at exit. Any
-assignment to a parameter counts, including in a nested function; any mention of `arguments` or
-`eval` includes all parameters at exit.
+the exit `frame` array (at indices `localNames.length + paramIndex`, after any in-scope locals) and
+passed to `$ddt` (at `paramIndex`), with sparse holes for unchanged slots and trailing holes
+trimmed. The SDK maps those positions back to `localNames` and `paramNames` so the snapshot shows
+the updated values at exit. Any assignment to a parameter counts, including in a nested function;
+any mention of `arguments` or `eval` includes all parameters at exit.
 
 ```js
 // Before
@@ -299,13 +301,13 @@ function clamp(value, max) {
 
 // After
 function clamp(value, max) {
-    let $dd_p0 = globalThis.$dd?.U45GEaEzzEai?.({value, max}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEaEzzEai?.([value, max], this);
     try {
         if (value > max) {
             value = max;
         }
-        return $dd_p0 ? $dd_p0(value, {value}) : value;
-    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, {value}), $dd_e; }
+        return $dd_p0 ? $dd_p0(value, [value]) : value;
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, [value]), $dd_e; }
 }
 ```
 
@@ -368,7 +370,7 @@ class Widget extends Base {
     constructor(items) {
         let $dd_t;
         ($dd_t = super(items.map((x) => {
-            let $dd_p0 = globalThis.$dd?.U45GETYBl6ma?.({x}, $dd_t), $dd_rv0;
+            let $dd_p0 = globalThis.$dd?.U45GETYBl6ma?.([x], $dd_t), $dd_rv0;
             try {
                 return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
@@ -425,7 +427,7 @@ class Widget extends Base {
 class Widget extends Base {
     constructor(items) {
         const double = function(x) {
-            let $dd_p0 = globalThis.$dd?.U45GEi2YPBce?.({x}, this), $dd_rv0;
+            let $dd_p0 = globalThis.$dd?.U45GEi2YPBce?.([x], this), $dd_rv0;
             try {
                 return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -448,7 +450,7 @@ export const double = (x) => x * 2;
 
 // After
 export const double = (x) => {
-    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.({x}), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.([x]), $dd_rv0;
     try {
         return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -460,8 +462,10 @@ export const double = (x) => {
 With [`exceptionReplay`](./README.md#livedebuggerexceptionreplay), the catch block calls
 `globalThis.$dc?.<id>` instead of `$dd_p0?.$ddt`. It runs for every exception that leaves the
 function, whether or not a probe is active, so it receives the error, invocation handle, full
-arguments, and `this`, and forwards the exception to any active probe on the handle. The rest of
-the instrumentation is the same as without Exception Replay.
+arguments as a named object literal (`{a, b}`), and `this`, and forwards the exception to any
+active probe on the handle. Keeping named object literals on `$dc` ensures client-side and
+server-side sensitive-key redaction run without needing symbol metadata on exception capture.
+The rest of the instrumentation is the same as without Exception Replay.
 
 ```js
 // Before
@@ -472,10 +476,10 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.([a, b], this);
     try {
         const sum = a + b;
-        return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
+        return $dd_p0 ? $dd_p0(sum, [sum]) : sum;
     } catch ($dd_e) { throw globalThis.$dc?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
 }
 ```

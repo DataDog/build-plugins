@@ -5,6 +5,7 @@
 import { FUNCTION_ID_SEPARATOR } from '../constants';
 import { isOutsideRoot } from '../transform/functionIdPath';
 import { parseFunctionId } from '../transform/functionId';
+import type { FunctionVariables } from '../transform/scopeTracker';
 
 import type {
     ChunkFunction,
@@ -87,6 +88,7 @@ const removeUnlocatedCopies = (entries: SymbolTableEntry[]): SymbolTableEntry[] 
 export const buildSymbolTable = (
     chunks: ChunkFunctions[],
     readableIds: ReadonlyMap<string, string>,
+    functionVariables?: ReadonlyMap<string, FunctionVariables>,
 ): SymbolTableResult => {
     const entries = new Map<string, SymbolTableEntry>();
     const fileChunkDebugIds = new Map<string, Set<string>>();
@@ -157,6 +159,7 @@ export const buildSymbolTable = (
             }
 
             if (!entries.has(key)) {
+                const variables = functionVariables?.get(chunkFunction.functionId);
                 entries.set(key, {
                     key,
                     functionId: chunkFunction.functionId,
@@ -165,6 +168,9 @@ export const buildSymbolTable = (
                     start: chunkFunction.start,
                     end: chunkFunction.end,
                     parentKey,
+                    ...(variables
+                        ? { paramNames: variables.params, localNames: variables.locals }
+                        : {}),
                 });
             }
         }
