@@ -132,7 +132,7 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.xaJfrIYCfKs0?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
     try {
         const sum = a + b;
         return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
@@ -140,7 +140,7 @@ function add(a, b) {
 }
 ```
 
-`xaJfrIYCfKs0` is the ID of `add` in `src/utils.js`. See [Function IDs](./EXAMPLES.md#function-ids).
+`U45GE08JBgfF` is the ID of `add` in `src/utils.js`. See [Function IDs](./EXAMPLES.md#function-ids).
 
 This is the most common shape. The transform also handles arrow functions, void and bare returns, multiple returns, local-variable capture, object-literal arrow bodies, derived class constructors (`this` aliasing), anonymous functions, and more. See [**Transformation examples**](./EXAMPLES.md) for the full before/after catalog.
 
@@ -353,7 +353,7 @@ liveDebugger: {
 When `true`, every instrumented function also reports the exceptions that leave it, whether or not a probe is active, so the Browser Debugger SDK can capture the arguments of each frame an error passes through (Exception Replay). The catch block of each instrumented function calls `globalThis.$dc?.<id>` instead of `$dd_p0?.$ddt`, with the error, invocation handle, arguments, and receiver, so active probes get the exception too:
 
 ```javascript
-catch ($dd_e) { throw globalThis.$dc?.xaJfrIYCfKs0?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
+catch ($dd_e) { throw globalThis.$dc?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
 ```
 
 The call only runs when an exception leaves the function, so it adds no measurable cost to calls that don't throw. It repeats each function's ID and arguments, which grows the uncompressed output but compresses well. See [Bundle size impact](#bundle-size-impact), and the [Exception Replay examples](./EXAMPLES.md#exception-replay).
@@ -410,7 +410,7 @@ The instrumented code reads two runtime globals provided by the **Datadog Browse
 Every instrumented function guards its `$dd` lookup on `globalThis.$dd`:
 
 ```javascript
-let $dd_p0 = globalThis.$dd?.xaJfrIYCfKs0?.({a, b}, this);
+let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
 ```
 
 This ensures that instrumented code never crashes, even if the SDK has not been loaded. Without the SDK, `globalThis.$dd` is `undefined`, so `$dd_p0` is `undefined` and all return and throw hooks are skipped. The Exception Replay catch hook has its own `globalThis.$dc` guard, so it's skipped until the SDK defines it.

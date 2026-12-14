@@ -51,7 +51,7 @@ Optional trailing arguments are omitted when unused, or passed as `0` when a lat
 
 ## Function IDs
 
-Every instrumented function gets an opaque 12-character JS identifier derived from SHA-256 of a readable ID (`<repo-relative-path>;<qualified-name>`, with `#<n>` for duplicates in the same file): first character in `[A-Za-z]`, remaining 11 in `[A-Za-z0-9_]`. See [`src/transform/functionId.ts`](./src/transform/functionId.ts).
+Every instrumented function gets an opaque 12-character JS identifier derived from SHA-256 of a readable ID (`<repo-relative-path>;<qualified-name>`, with `#<n>` for duplicates in the same file): first character in `[A-Za-z]`, remaining 11 in `[A-Za-z0-9_]`. Internally, the first 5 characters are hashed from the repository-relative module path (bytes `0..9`) and the remaining 7 characters from the full readable ID (bytes `10..23`), so functions in the same module share a 5-character prefix that compresses well in bundled chunks (~71.5 bits across files, ~41.8 bits within a file). See [`src/transform/functionId.ts`](./src/transform/functionId.ts).
 
 Outside the plugin, IDs are opaque and mapped back to files and names via the uploaded symbols. Changing the hash or readable ID format changes every function's ID across builds.
 

@@ -10,6 +10,7 @@ import type { BabelPath } from './babel-path.types';
 import { resolveCjsDefaultExport } from './cjs-interop';
 import {
     createFunctionIdGenerator,
+    createFunctionIdHasher,
     getFunctionName,
     hashFunctionId,
     parseFunctionId,
@@ -619,5 +620,32 @@ describe('hashFunctionId', () => {
         }
 
         expect(new Set(samples.map(hashFunctionId)).size).toBe(samples.length);
+    });
+
+    test('should share a 5-character file prefix for functions in the same module', () => {
+        const a = hashFunctionId('src/utils.js;add');
+        const b = hashFunctionId('src/utils.js;subtract');
+        const otherFile = hashFunctionId('src/math.js;add');
+
+        expect(a.slice(0, 5)).toBe(b.slice(0, 5));
+        expect(a.slice(5)).not.toBe(b.slice(5));
+        expect(a.slice(0, 5)).not.toBe(otherFile.slice(0, 5));
+        expect(a.slice(5)).not.toBe(otherFile.slice(5));
+    });
+
+    test('should not repeat prefix characters in the suffix when readableId has no separator', () => {
+        const hashed = hashFunctionId('standaloneName');
+        expect(hashed).toMatch(/^[A-Za-z][A-Za-z0-9_]{11}$/);
+        expect(hashed.slice(1, 5)).not.toBe(hashed.slice(6, 10));
+    });
+
+    test('createFunctionIdHasher should match hashFunctionId including paths with separators', () => {
+        for (const modulePath of ['src/utils.js', 'src/a;b/file.ts']) {
+            const hashId = createFunctionIdHasher(modulePath);
+            for (const name of ['add', 'Cart.total', '<anonymous>#1']) {
+                const readableId = `${modulePath};${name}`;
+                expect(hashId(readableId)).toBe(hashFunctionId(readableId));
+            }
+        }
     });
 });

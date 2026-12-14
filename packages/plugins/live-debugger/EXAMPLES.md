@@ -52,7 +52,7 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.xaJfrIYCfKs0?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
     try {
         const sum = a + b;
         return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
@@ -71,7 +71,7 @@ const double = (x) => x * 2;
 
 // After
 const double = (x) => {
-    let $dd_p0 = globalThis.$dd?.dyiQiEpxdVBK?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.({x}, this), $dd_rv0;
     try {
         return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -89,7 +89,7 @@ const getObj = (x) => ({key: x});
 
 // After
 const getObj = (x) => {
-    let $dd_p0 = globalThis.$dd?.Yri6hvHocEnt?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GEOujVmKx?.({x}, this), $dd_rv0;
     try {
         return ($dd_rv0 = {key: x}, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -108,7 +108,7 @@ function getTime() {
 
 // After
 function getTime() {
-    let $dd_p0 = globalThis.$dd?.yGqHgIvH8A_h?.(0, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this), $dd_rv0;
     try {
         return ($dd_rv0 = Date.now(), $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -130,7 +130,7 @@ function getTime() {
 
 // After
 function getTime() {
-    let $dd_p0 = globalThis.$dd?.yGqHgIvH8A_h?.(0, this);
+    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this);
     try {
         const now = Date.now();
         return $dd_p0 ? $dd_p0(now, {now}) : now;
@@ -151,7 +151,7 @@ function log(msg) {
 
 // After
 function log(msg) {
-    let $dd_p0 = globalThis.$dd?.YmERr3fynJQ3?.({msg}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEFn5bUCG?.({msg}, this);
     try {
         console.log(msg);
         $dd_p0?.();
@@ -175,7 +175,7 @@ function earlyExit(x) {
 
 // After
 function earlyExit(x) {
-    let $dd_p0 = globalThis.$dd?.hwAIoqwwRqlD?.({x}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEkcoJpRv?.({x}, this);
     try {
         if (!x) {
             return $dd_p0?.();
@@ -213,7 +213,7 @@ function abs(x) {
 
 // After
 function abs(x) {
-    let $dd_p0 = globalThis.$dd?.zB5hW9WJusv4?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GECZWZ5Lk?.({x}, this), $dd_rv0;
     try {
         if (x < 0) {
             return ($dd_rv0 = x * -1, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
@@ -240,7 +240,7 @@ function sign(x) {
 
 // After
 function sign(x) {
-    let $dd_p0 = globalThis.$dd?.JNnKFv1kokw8?.({x}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEJNmO5lc?.({x}, this);
     try {
         if (x > 0) {
             return $dd_p0 ? $dd_p0(1) : 1;
@@ -269,7 +269,7 @@ function f(flag) {
 
 // After
 function f(flag) {
-    let $dd_p0 = globalThis.$dd?.UrdSslc795_o?.({flag}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEuYzAPjh?.({flag}, this);
     try {
         if (flag) {
             return $dd_p0 ? $dd_p0(1) : 1;
@@ -299,7 +299,7 @@ function clamp(value, max) {
 
 // After
 function clamp(value, max) {
-    let $dd_p0 = globalThis.$dd?.auiOKBKAwnIy?.({value, max}, this);
+    let $dd_p0 = globalThis.$dd?.U45GEaEzzEai?.({value, max}, this);
     try {
         if (value > max) {
             value = max;
@@ -338,7 +338,7 @@ class Button extends Component {
     constructor(props) {
         let $dd_t;
         const handleClick = () => {
-            let $dd_p0 = globalThis.$dd?.K3yrUWrvKaka?.(0, $dd_t), $dd_rv0;
+            let $dd_p0 = globalThis.$dd?.U45GEOf0aHZR?.(0, $dd_t), $dd_rv0;
             try {
                 return ($dd_rv0 = this.props.onClick(), $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
@@ -368,7 +368,7 @@ class Widget extends Base {
     constructor(items) {
         let $dd_t;
         ($dd_t = super(items.map((x) => {
-            let $dd_p0 = globalThis.$dd?.rDIYMefinarE?.({x}, $dd_t), $dd_rv0;
+            let $dd_p0 = globalThis.$dd?.U45GETYBl6ma?.({x}, $dd_t), $dd_rv0;
             try {
                 return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
@@ -396,7 +396,7 @@ class Widget extends Base {
     constructor(args) {
         let $dd_t;
         const init = () => {
-            let $dd_p0 = globalThis.$dd?.qR0gHk13nGXM?.(0, $dd_t), $dd_rv0;
+            let $dd_p0 = globalThis.$dd?.U45GEzIiQhnx?.(0, $dd_t), $dd_rv0;
             try {
                 return ($dd_rv0 = ($dd_t = super(args)), $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
@@ -425,7 +425,7 @@ class Widget extends Base {
 class Widget extends Base {
     constructor(items) {
         const double = function(x) {
-            let $dd_p0 = globalThis.$dd?.z25gu_sUKh4s?.({x}, this), $dd_rv0;
+            let $dd_p0 = globalThis.$dd?.U45GEi2YPBce?.({x}, this), $dd_rv0;
             try {
                 return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -448,7 +448,7 @@ export const double = (x) => x * 2;
 
 // After
 export const double = (x) => {
-    let $dd_p0 = globalThis.$dd?.dyiQiEpxdVBK?.({x}), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.({x}), $dd_rv0;
     try {
         return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -472,11 +472,11 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.xaJfrIYCfKs0?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
     try {
         const sum = a + b;
         return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
-    } catch ($dd_e) { throw globalThis.$dc?.xaJfrIYCfKs0?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
+    } catch ($dd_e) { throw globalThis.$dc?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
 }
 ```
 
@@ -490,10 +490,10 @@ function getTime() {
 
 // After
 function getTime() {
-    let $dd_p0 = globalThis.$dd?.yGqHgIvH8A_h?.(0, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this), $dd_rv0;
     try {
         return ($dd_rv0 = Date.now(), $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
-    } catch ($dd_e) { throw globalThis.$dc?.yGqHgIvH8A_h?.($dd_e, $dd_p0, 0, this), $dd_e; }
+    } catch ($dd_e) { throw globalThis.$dc?.U45GErsNGaSH?.($dd_e, $dd_p0, 0, this), $dd_e; }
 }
 ```
 

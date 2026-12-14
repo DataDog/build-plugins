@@ -1795,10 +1795,11 @@ describe('transformCode', () => {
             },
         );
 
-        it('should hash the readable ID with SHA-256', () => {
-            // Stable 12-character identifier derived from the SHA-256 of `a.js;f`. Changing how
-            // IDs are hashed would change the ID of every function.
-            expect(hashFunctionId('a.js;f')).toBe('PCEkB8VMMUl1');
+        it('should hash the readable ID with split 5+7 SHA-256', () => {
+            // Stable 12-character identifier combining a 5-character file-path hash prefix and a
+            // 7-character full-ID hash suffix for `a.js;f`. Changing how IDs are hashed would
+            // change the ID of every function.
+            expect(hashFunctionId('a.js;f')).toBe('pRPKw8VMMUl1');
         });
 
         it('should give names that differ only in a lone surrogate different IDs', () => {

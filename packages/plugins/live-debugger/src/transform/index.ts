@@ -15,7 +15,7 @@ import type { DecoratorSyntax, FunctionKind } from '../types';
 import type { BabelPath, BabelTypesModule } from './babel-path.types';
 import { resolveCjsDefaultExport } from './cjs-interop';
 import { getFunctionIdPath } from './functionIdPath';
-import { createFunctionIdGenerator, getFunctionName, hashFunctionId } from './functionId';
+import { createFunctionIdGenerator, createFunctionIdHasher, getFunctionName } from './functionId';
 import type { ReadableFunctionIds } from './functionId';
 import {
     canInstrumentFunction,
@@ -335,6 +335,7 @@ export function transformCode(options: TransformOptions): TransformResult {
     const superCallsByConstructorNode = new Map<BabelTypes.Node, SuperCallTarget[]>();
     const functionIdPath = getFunctionIdPath(filePath, repositoryRoot);
     const functionIds = createFunctionIdGenerator(functionIdPath, babelTypes);
+    const hashId = createFunctionIdHasher(functionIdPath);
     const readableIds: ReadableFunctionIds = {};
     // Offsets of the identifiers named `arguments` or `eval`, which can reassign parameters without
     // assigning their bindings. Only collected in files that may contain them.
@@ -417,7 +418,13 @@ export function transformCode(options: TransformOptions): TransformResult {
 
                 try {
                     const node = path.node;
-                    const functionId = hashFunctionId(readableId);
+                    const functionId = hashId(readableId);
+                    if (
+                        Object.prototype.hasOwnProperty.call(readableIds, functionId) &&
+                        readableIds[functionId] !== readableId
+                    ) {
+                        throw new Error(`Function ID hash collision in ${functionIdPath}`);
+                    }
                     const idx = probeVarCounter++;
                     const probeVarName = `$dd_p${idx}`;
                     const entryVars = getParameterNames(node, babelTypes);
