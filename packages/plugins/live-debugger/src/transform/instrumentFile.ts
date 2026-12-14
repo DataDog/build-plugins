@@ -15,6 +15,7 @@ export interface LiveDebuggerWorkerInitData {
     honorSkipComments: boolean;
     functionTypes: FunctionKind[] | undefined;
     namedOnly: boolean;
+    minFunctionSize: number;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
 }
@@ -68,6 +69,7 @@ export function instrumentFile(
         honorSkipComments: options.honorSkipComments,
         functionTypes: options.functionTypes,
         namedOnly: options.namedOnly,
+        minFunctionSize: options.minFunctionSize,
         decorators: options.decorators,
         exceptionReplay: options.exceptionReplay,
         hasUndefinedTopLevelThis: task.hasUndefinedTopLevelThis,

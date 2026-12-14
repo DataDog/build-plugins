@@ -1436,6 +1436,132 @@ describe('transformCode', () => {
         });
     });
 
+    describe('minFunctionSize filtering', () => {
+        it('should instrument all functions when minFunctionSize is 0 (default)', () => {
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code: 'const noop = () => {}; const id = (x) => x;',
+                minFunctionSize: 0,
+            });
+
+            expect(result.instrumentedCount).toBe(2);
+            expect(result.skippedUnsupportedCount).toBe(0);
+        });
+
+        it('should skip empty functions when minFunctionSize is 1', () => {
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code: 'function empty() {} const one = () => 1;',
+                minFunctionSize: 1,
+            });
+
+            expect(result.instrumentedCount).toBe(1);
+            expect(result.skippedUnsupportedCount).toBe(1);
+            expect(result.code).toContain(probeLookup('src/utils.ts;one'));
+            expect(result.code).not.toContain(probeLookup('src/utils.ts;empty'));
+        });
+
+        it('should apply the exact own AST node threshold to expression and block bodies', () => {
+            // `x => x + 1` has 3 body nodes: BinaryExpression, Identifier(x), NumericLiteral(1).
+            // `function add(x) { return x + 1; }` has 4 body nodes (+ ReturnStatement).
+            const code = 'const expr = (x) => x + 1;\nfunction block(x) { return x + 1; }';
+
+            const at3 = transformCode({ ...BASE_OPTIONS, code, minFunctionSize: 3 });
+            expect(at3.instrumentedCount).toBe(2);
+
+            const at4 = transformCode({ ...BASE_OPTIONS, code, minFunctionSize: 4 });
+            expect(at4.instrumentedCount).toBe(1);
+            expect(at4.skippedUnsupportedCount).toBe(1);
+            expect(at4.code).toContain(probeLookup('src/utils.ts;block'));
+            expect(at4.code).not.toContain(probeLookup('src/utils.ts;expr'));
+
+            const at5 = transformCode({ ...BASE_OPTIONS, code, minFunctionSize: 5 });
+            expect(at5.instrumentedCount).toBe(0);
+            expect(at5.skippedUnsupportedCount).toBe(2);
+        });
+
+        it('should not count nested function bodies toward the enclosing function size', () => {
+            const code = [
+                'function makeHandler() {',
+                '    return (a, b) => {',
+                '        const sum = a + b;',
+                '        const doubled = sum * 2;',
+                '        return doubled + 1;',
+                '    };',
+                '}',
+            ].join('\n');
+
+            // Outer `makeHandler` has only 2 own body nodes (ReturnStatement + ArrowFunctionExpression),
+            // while the inner arrow has >10 own nodes.
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                minFunctionSize: 10,
+            });
+
+            expect(result.instrumentedCount).toBe(1);
+            expect(result.skippedUnsupportedCount).toBe(1);
+            expect(result.code).not.toContain(probeLookup('src/utils.ts;makeHandler'));
+            expect(result.code).toContain(probeLookup('src/utils.ts;makeHandler/<anonymous>'));
+        });
+
+        it('should ignore TypeScript type annotations and unwrap type assertions when counting', () => {
+            const code = [
+                'const getName = (user: { id: string; profile: { displayName: string } }): string =>',
+                '    (user.profile.displayName as string)! satisfies string;',
+            ].join('\n');
+
+            // Runtime body is `user.profile.displayName`: 2 MemberExpressions + 3 Identifiers = 5 nodes.
+            const at5 = transformCode({ ...BASE_OPTIONS, code, minFunctionSize: 5 });
+            expect(at5.instrumentedCount).toBe(1);
+
+            const at6 = transformCode({ ...BASE_OPTIONS, code, minFunctionSize: 6 });
+            expect(at6.instrumentedCount).toBe(0);
+            expect(at6.skippedUnsupportedCount).toBe(1);
+        });
+
+        it('should count runtime TypeScript enums and namespaces while skipping ambient declarations', () => {
+            const code = [
+                'function withEnum() { enum State { A = compute(), B = other() } }',
+                'function withNamespace() { namespace Box { export const value = 1 + 2; } }',
+                'function withAmbientOnly() { declare enum Phantom { A = 1 } type Alias = string; }',
+            ].join('\n');
+
+            // Threshold > 1 ensures enum members / initializers and namespace block statements are
+            // actually traversed, not just the outer TSEnumDeclaration / TSModuleDeclaration node.
+            const result = transformCode({ ...BASE_OPTIONS, code, minFunctionSize: 6 });
+            expect(result.instrumentedCount).toBe(2);
+            expect(result.skippedUnsupportedCount).toBe(1);
+            expect(result.code).toContain(probeLookup('src/utils.ts;withEnum'));
+            expect(result.code).toContain(probeLookup('src/utils.ts;withNamespace'));
+            expect(result.code).not.toContain(probeLookup('src/utils.ts;withAmbientOnly'));
+
+            const ambientAt1 = transformCode({
+                ...BASE_OPTIONS,
+                code: 'function withAmbientOnly() { declare enum Phantom { A = 1 } type Alias = string; }',
+                minFunctionSize: 1,
+            });
+            expect(ambientAt1.instrumentedCount).toBe(0);
+            expect(ambientAt1.skippedUnsupportedCount).toBe(1);
+        });
+
+        it('should preserve duplicate function ID suffixes when earlier functions are skipped', () => {
+            const code = [
+                'if (a) { function f() { return 1; } }',
+                'if (b) { function f(x) { const y = x + 1; const z = y * 2; return z; } }',
+            ].join('\n');
+
+            const baseline = transformCode({ ...BASE_OPTIONS, code, minFunctionSize: 0 });
+            const filtered = transformCode({ ...BASE_OPTIONS, code, minFunctionSize: 10 });
+
+            expect(Object.values(baseline.readableIds)).toEqual([
+                'src/utils.ts;f',
+                'src/utils.ts;f#1',
+            ]);
+            expect(Object.values(filtered.readableIds)).toEqual(['src/utils.ts;f#1']);
+        });
+    });
+
     describe('skip comments', () => {
         const SKIP_OPTIONS = { ...BASE_OPTIONS, honorSkipComments: true };
 

@@ -149,6 +149,7 @@ describe('getUploadSetup', () => {
             honorSkipComments: true,
             functionTypes: undefined,
             namedOnly: false,
+            minFunctionSize: 0,
             decorators: 'legacy',
             exceptionReplay: false,
             ...pluginOptions,

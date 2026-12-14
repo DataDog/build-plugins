@@ -17,7 +17,11 @@ import { resolveCjsDefaultExport } from './cjs-interop';
 import { getFunctionIdPath } from './functionIdPath';
 import { createFunctionIdGenerator, getFunctionName, hashFunctionId } from './functionId';
 import type { ReadableFunctionIds } from './functionId';
-import { canInstrumentFunction, shouldSkipFunction } from './instrumentation';
+import {
+    canInstrumentFunction,
+    isFunctionSmallerThan,
+    shouldSkipFunction,
+} from './instrumentation';
 import {
     getLocalVariableDeclarations,
     getParameterNames,
@@ -222,6 +226,8 @@ export interface TransformOptions {
     honorSkipComments: boolean;
     functionTypes: FunctionKind[] | undefined;
     namedOnly: boolean;
+    // Minimum own AST node count of a function body to instrument; 0 disables skipping.
+    minFunctionSize?: number;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
     // Whether the bundler is known to make `this` at the top level of an ES module `undefined`.
@@ -271,6 +277,7 @@ export function transformCode(options: TransformOptions): TransformResult {
         honorSkipComments,
         functionTypes,
         namedOnly,
+        minFunctionSize = 0,
         decorators,
         exceptionReplay,
         hasUndefinedTopLevelThis,
@@ -396,6 +403,14 @@ export function transformCode(options: TransformOptions): TransformResult {
                 }
 
                 if (namedOnly && !getFunctionName(path, babelTypes)) {
+                    skippedUnsupportedCount++;
+                    return;
+                }
+
+                if (
+                    minFunctionSize > 0 &&
+                    isFunctionSmallerThan(path.node, minFunctionSize, babelTypes)
+                ) {
                     skippedUnsupportedCount++;
                     return;
                 }

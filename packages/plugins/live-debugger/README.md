@@ -28,6 +28,7 @@ Automatically instrument JavaScript functions at build time to enable Live Debug
     -   [liveDebugger.honorSkipComments](#livedebuggerhonorskipcomments)
     -   [liveDebugger.functionTypes](#livedebuggerfunctiontypes)
     -   [liveDebugger.namedOnly](#livedebuggernamedonly)
+    -   [liveDebugger.minFunctionSize](#livedebuggerminfunctionsize)
     -   [liveDebugger.decorators](#livedebuggerdecorators)
     -   [liveDebugger.exceptionReplay](#livedebuggerexceptionreplay)
 -   [Symbol upload](#symbol-upload)
@@ -95,6 +96,7 @@ liveDebugger?: {
     honorSkipComments?: boolean;
     functionTypes?: FunctionKind[];
     namedOnly?: boolean;
+    minFunctionSize?: number;
     decorators?: 'legacy' | 'modern';
     exceptionReplay?: boolean;
 }
@@ -309,6 +311,22 @@ With `namedOnly: true`:
 - `[1, 2].map((x) => x * 2)` — **skipped** (anonymous callback)
 - `function add(a, b) { return a + b; }` — **instrumented** (named declaration)
 
+### liveDebugger.minFunctionSize
+
+> default: `0` (instrument all functions)
+
+Minimum number of own runtime AST nodes a function body must have to be instrumented. Functions with fewer nodes are skipped, which reduces bundle size and parse overhead when a codebase has many small getters, wrappers, or selectors.
+
+Only the function's own body is counted: nested functions count as a single node without attributing their bodies to the enclosing function, and TypeScript type annotations are ignored. Skipped functions are also omitted from [Exception Replay](#livedebuggerexceptionreplay) frames and uploaded [symbols](#symbol-upload), so probes cannot be placed on them. Set to `0` (the default) to instrument functions of any size.
+
+**Example — skip small functions with fewer than 20 AST nodes:**
+
+```ts
+liveDebugger: {
+    minFunctionSize: 20,
+}
+```
+
 ### liveDebugger.decorators
 
 > default: `'legacy'`
@@ -379,7 +397,7 @@ Check the size limits your build enforces before enabling Live Debugger, especia
 - **Service-worker precache limits**, such as `maximumFileSizeToCacheInBytes` in `vite-plugin-pwa` or Workbox. Depending on the tool, a file over the limit either fails the build or is left out of the precache, so it is no longer available offline.
 - **Bundle budgets and size checks**, such as Angular CLI `budgets` with an error threshold, webpack's `performance.hints: 'error'`, or CI tools like `size-limit`.
 
-If a chunk no longer fits, raise the limit, or instrument less of your code with [`include`](#livedebuggerinclude), [`exclude`](#livedebuggerexclude), [`namedOnly`](#livedebuggernamedonly), or [`functionTypes`](#livedebuggerfunctiontypes).
+If a chunk no longer fits, raise the limit, or instrument less of your code with [`include`](#livedebuggerinclude), [`exclude`](#livedebuggerexclude), [`namedOnly`](#livedebuggernamedonly), [`functionTypes`](#livedebuggerfunctiontypes), or [`minFunctionSize`](#livedebuggerminfunctionsize).
 
 [`exceptionReplay`](#livedebuggerexceptionreplay) adds to this growth, because the catch block of every instrumented function repeats the function's ID and arguments. Most of it compresses away.
 

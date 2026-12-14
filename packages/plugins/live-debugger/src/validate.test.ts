@@ -44,6 +44,7 @@ describe('validateOptions', () => {
                     honorSkipComments: true,
                     functionTypes: undefined,
                     namedOnly: false,
+                    minFunctionSize: 0,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -62,6 +63,7 @@ describe('validateOptions', () => {
                     honorSkipComments: true,
                     functionTypes: undefined,
                     namedOnly: false,
+                    minFunctionSize: 0,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -80,6 +82,7 @@ describe('validateOptions', () => {
                     honorSkipComments: true,
                     functionTypes: undefined,
                     namedOnly: false,
+                    minFunctionSize: 0,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -285,6 +288,16 @@ describe('validateOptions', () => {
                 expected: expect.objectContaining({ namedOnly: false }),
             },
             {
+                description: 'accept minFunctionSize as 0',
+                input: makeConfig({ minFunctionSize: 0 }),
+                expected: expect.objectContaining({ minFunctionSize: 0 }),
+            },
+            {
+                description: 'accept minFunctionSize as a positive integer',
+                input: makeConfig({ minFunctionSize: 20 }),
+                expected: expect.objectContaining({ minFunctionSize: 20 }),
+            },
+            {
                 description: 'accept exceptionReplay as true',
                 input: makeConfig({ exceptionReplay: true }),
                 expected: expect.objectContaining({ exceptionReplay: true }),
@@ -474,6 +487,40 @@ describe('validateOptions', () => {
             );
             expect(mockError).toHaveBeenCalledWith(
                 expect.stringMatching(/namedOnly.*must be a boolean/),
+            );
+        });
+    });
+
+    describe('invalid minFunctionSize', () => {
+        const cases = [
+            {
+                description: 'reject minFunctionSize when negative',
+                input: makeInvalidConfig({ minFunctionSize: -1 }),
+            },
+            {
+                description: 'reject minFunctionSize when a float',
+                input: makeInvalidConfig({ minFunctionSize: 12.5 }),
+            },
+            {
+                description: 'reject minFunctionSize when NaN',
+                input: makeInvalidConfig({ minFunctionSize: Number.NaN }),
+            },
+            {
+                description: 'reject minFunctionSize when Infinity',
+                input: makeInvalidConfig({ minFunctionSize: Number.POSITIVE_INFINITY }),
+            },
+            {
+                description: 'reject minFunctionSize when not a number',
+                input: makeInvalidConfig({ minFunctionSize: '20' }),
+            },
+        ];
+
+        test.each(cases)('should $description', ({ input }) => {
+            expect(() => validateOptions(input, mockLogger)).toThrow(
+                `Invalid configuration for ${PLUGIN_NAME}.`,
+            );
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/minFunctionSize.*must be a non-negative integer/),
             );
         });
     });
