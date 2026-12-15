@@ -1984,6 +1984,7 @@ describe('transformCode', () => {
                 'src/utils.ts;picked',
                 'src/utils.ts;target',
                 'src/utils.ts;partialArg',
+                'src/utils.ts;customBindArg',
                 'src/utils.ts;bind',
                 'src/utils.ts;hofRender',
                 'src/utils.ts;bind#1',
@@ -1993,7 +1994,6 @@ describe('transformCode', () => {
                 'src/utils.ts;postB',
             ]);
             expect(Object.values(depth0.readableIds)).not.toContain('src/utils.ts;ctxUnused');
-            expect(Object.values(depth0.readableIds)).not.toContain('src/utils.ts;customBindArg');
         });
 
         it('should track post-declaration assignments on inline exports and Babel CJS chained exports', () => {
@@ -2262,6 +2262,211 @@ describe('transformCode', () => {
             expect(Object.values(depth1.readableIds)).not.toContain('src/utils.ts;skipped');
             expect(Object.values(depth1.readableIds)).not.toContain('src/utils.ts;nsUnusedSibling');
             expect(Object.values(depth1.readableIds)).not.toContain('src/utils.ts;leakedMethod');
+        });
+
+        describe('custom .bind first-argument unwrapping', () => {
+            it.each([
+                {
+                    name: 'inline function and arrow literals at depth 0',
+                    depth: 0,
+                    code: [
+                        'const binder = { bind(fn: () => number) { return fn; } };',
+                        'export const a = binder.bind(function inlineFn() { return 1; });',
+                        'export const b = binder.bind(() => 2);',
+                    ].join('\n'),
+                    expected: [
+                        'src/utils.ts;bind',
+                        'src/utils.ts;inlineFn',
+                        'src/utils.ts;<anonymous>',
+                    ],
+                },
+                {
+                    name: 'function-bound identifier aliases, casts, conditionals, and chained .bind at depth 0',
+                    depth: 0,
+                    code: [
+                        'declare const cond: boolean;',
+                        'function fnA() { return 1; }',
+                        'const aliasA = fnA;',
+                        'const fnB = () => 2;',
+                        'function fnC() { return 3; }',
+                        'function fnD() { return 4; }',
+                        'let reassigned: () => number;',
+                        'reassigned = fnB;',
+                        'const ctx = { leaked() { return 0; } };',
+                        'const binder = { bind(fn: () => number) { return fn; } };',
+                        'export const a = binder.bind(cond ? (aliasA as any) : reassigned.bind(ctx));',
+                        'export const b = binder[`bind`](fnC);',
+                        'export const c = binder.bind(binder.bind(fnD));',
+                    ].join('\n'),
+                    expected: [
+                        'src/utils.ts;fnA',
+                        'src/utils.ts;fnB',
+                        'src/utils.ts;fnC',
+                        'src/utils.ts;fnD',
+                        'src/utils.ts;bind',
+                    ],
+                },
+                {
+                    name: 'does not leak objects, classes, instances, namespaces, arrays, calls, or this as thisArg at depth 0',
+                    depth: 0,
+                    code: [
+                        'function target() { return 1; }',
+                        'const ctx = { objLeaked() { return 0; } };',
+                        'class Svc { clsLeaked() { return 0; } }',
+                        'const svc = new Svc();',
+                        'namespace NS { export function nsLeaked() { return 0; } }',
+                        'const arr = [function arrLeaked() { return 0; }];',
+                        'export const e1 = target.bind(ctx);',
+                        'export const e2 = target.bind(Svc);',
+                        'export const e3 = target.bind(svc);',
+                        'export const e4 = target.bind(NS);',
+                        'export const e5 = target.bind(arr);',
+                        'export const e6 = target.bind(Object.assign({}, ctx));',
+                        'export class Host { run = target.bind(this); private hidden() { return 0; } }',
+                    ].join('\n'),
+                    expected: ['src/utils.ts;target'],
+                },
+                {
+                    name: 'selective object property, class private field alias, and namespace .bind exports at depth 0',
+                    depth: 0,
+                    code: [
+                        'function pickedFn() { return 1; }',
+                        'function classBoundFn() { return 2; }',
+                        'function skippedFn() { return 0; }',
+                        'const binder = { bind(fn: () => number) { return fn; } };',
+                        'const holder = { picked: binder.bind(pickedFn), skipped: binder.bind(skippedFn) };',
+                        'export const eObj = holder.picked;',
+                        'export namespace NS {',
+                        '  function nsInner() { return 3; }',
+                        '  export const bound = binder.bind(nsInner);',
+                        '}',
+                        'export class Host {',
+                        '  #bound = binder.bind(classBoundFn);',
+                        '  pub = this.#bound;',
+                        '}',
+                    ].join('\n'),
+                    expected: [
+                        'src/utils.ts;pickedFn',
+                        'src/utils.ts;classBoundFn',
+                        'src/utils.ts;bind',
+                        'src/utils.ts;nsInner',
+                    ],
+                },
+                {
+                    name: 'unwraps direct function identifiers at depth 1 without leaking non-function thisArg',
+                    depth: 1,
+                    code: [
+                        'declare const cond: boolean;',
+                        'function target() { return 1; }',
+                        'function fnA() { return 2; }',
+                        'const aliasA = fnA;',
+                        'const fnB = () => 3;',
+                        'function fnC() { return 4; }',
+                        'function fnD() { return 5; }',
+                        'function fnE() { return 6; }',
+                        'const ctx = { objLeaked() { return 0; } };',
+                        'class Svc { clsLeaked() { return 0; } }',
+                        'const svc = new Svc();',
+                        'namespace NS { export function nsLeaked() { return 0; } }',
+                        'const binder = { bind(fn: () => number) { return fn; }, unused() { return 0; } };',
+                        'const preBinder = { bind(fn: () => number) { return fn; } };',
+                        'const prebound = preBinder.bind(fnC);',
+                        'export function run() {',
+                        '  let x: unknown;',
+                        '  let fallback = fnD;',
+                        '  return [',
+                        '    binder.bind(cond ? (aliasA as any) : fnB),',
+                        '    binder.bind((fallback ??= fnE)),',
+                        '    target.bind(cond ? ctx : svc),',
+                        '    target.bind(Svc),',
+                        '    target.bind(NS),',
+                        '    target.bind((x = ctx)),',
+                        '    prebound,',
+                        '  ];',
+                        '}',
+                    ].join('\n'),
+                    expected: [
+                        'src/utils.ts;target',
+                        'src/utils.ts;fnA',
+                        'src/utils.ts;fnB',
+                        'src/utils.ts;fnC',
+                        'src/utils.ts;fnD',
+                        'src/utils.ts;fnE',
+                        'src/utils.ts;bind',
+                        'src/utils.ts;bind#1',
+                        'src/utils.ts;run',
+                    ],
+                },
+                {
+                    name: 'resolves namespace-exported custom .bind results referenced at depth 1',
+                    depth: 1,
+                    code: [
+                        'function outerFn() { return 1; }',
+                        'const binder = { bind(fn: () => number) { return fn; } };',
+                        'namespace NS {',
+                        '  export const bound = binder.bind(outerFn);',
+                        '}',
+                        'export function run() {',
+                        '  return NS.bound;',
+                        '}',
+                    ].join('\n'),
+                    expected: ['src/utils.ts;outerFn', 'src/utils.ts;bind', 'src/utils.ts;run'],
+                },
+            ])('should handle $name', ({ code, depth, expected }) => {
+                const result = transformCode({
+                    ...BASE_OPTIONS,
+                    code,
+                    exportedOnlyDepth: depth,
+                });
+                const ids = Object.values(result.readableIds);
+                expect(ids).toEqual(expected);
+            });
+
+            it('should terminate iteratively on cyclic and 2000-hop direct-function alias chains', () => {
+                const lines = ['function target() { return 1; }', 'const a0 = target;'];
+                for (let i = 1; i <= 2000; i++) {
+                    lines.push(`const a${i} = a${i - 1};`);
+                }
+                lines.push('function depth1Target() { return 2; }', 'const b0 = depth1Target;');
+                for (let i = 1; i <= 2000; i++) {
+                    lines.push(`const b${i} = b${i - 1};`);
+                }
+                lines.push(
+                    'let c1: () => number;',
+                    'let c2: () => number;',
+                    'c1 = c2;',
+                    'c2 = c1;',
+                    'const binder = { bind(fn: () => number) { return fn; } };',
+                    'export const e0 = [binder.bind(a2000), binder.bind(c1)];',
+                    'export function run() { return [binder.bind(b2000), binder.bind(c1)]; }',
+                );
+                const code = lines.join('\n');
+
+                const d0 = transformCode({
+                    ...BASE_OPTIONS,
+                    code,
+                    exportedOnlyDepth: 0,
+                });
+                const d0Ids = Object.values(d0.readableIds);
+                expect(d0Ids).toEqual([
+                    'src/utils.ts;target',
+                    'src/utils.ts;bind',
+                    'src/utils.ts;run',
+                ]);
+
+                const d1 = transformCode({
+                    ...BASE_OPTIONS,
+                    code,
+                    exportedOnlyDepth: 1,
+                });
+                const d1Ids = Object.values(d1.readableIds);
+                expect(d1Ids).toEqual([
+                    'src/utils.ts;target',
+                    'src/utils.ts;depth1Target',
+                    'src/utils.ts;bind',
+                    'src/utils.ts;run',
+                ]);
+            });
         });
     });
 
