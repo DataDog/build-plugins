@@ -27,7 +27,7 @@ import type {
 } from './transform/instrumentFile';
 import { instrumentFile } from './transform/instrumentFile';
 import { targetSupportsOptionalChaining } from './transform/targetCompat';
-import { HAS_FUNCTION_SYNTAX, containsUnsupportedImports } from './transform';
+import { HAS_EXPORT_SYNTAX, HAS_FUNCTION_SYNTAX, containsUnsupportedImports } from './transform';
 import type { LiveDebuggerOptions, LiveDebuggerOptionsWithDefaults } from './types';
 import { validateOptions } from './validate';
 
@@ -92,6 +92,7 @@ export const getLiveDebuggerPlugin = (
         functionTypes: pluginOptions.functionTypes,
         namedOnly: pluginOptions.namedOnly,
         minFunctionSize: pluginOptions.minFunctionSize,
+        exportedOnlyDepth: pluginOptions.exportedOnlyDepth,
         decorators: pluginOptions.decorators,
         exceptionReplay: pluginOptions.exceptionReplay,
     };
@@ -227,6 +228,12 @@ export const getLiveDebuggerPlugin = (
                     return null;
                 }
                 if (!HAS_FUNCTION_SYNTAX.test(code)) {
+                    return null;
+                }
+                if (
+                    pluginOptions.exportedOnlyDepth !== undefined &&
+                    !HAS_EXPORT_SYNTAX.test(code)
+                ) {
                     return null;
                 }
 

@@ -16,6 +16,7 @@ export interface LiveDebuggerWorkerInitData {
     functionTypes: FunctionKind[] | undefined;
     namedOnly: boolean;
     minFunctionSize: number;
+    exportedOnlyDepth: number | undefined;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
 }
@@ -70,6 +71,7 @@ export function instrumentFile(
         functionTypes: options.functionTypes,
         namedOnly: options.namedOnly,
         minFunctionSize: options.minFunctionSize,
+        exportedOnlyDepth: options.exportedOnlyDepth,
         decorators: options.decorators,
         exceptionReplay: options.exceptionReplay,
         hasUndefinedTopLevelThis: task.hasUndefinedTopLevelThis,

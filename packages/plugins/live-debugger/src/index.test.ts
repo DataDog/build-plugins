@@ -27,6 +27,7 @@ const makeOptions = (
     functionTypes: undefined,
     namedOnly: false,
     minFunctionSize: 0,
+    exportedOnlyDepth: undefined,
     decorators: 'legacy',
     exceptionReplay: false,
     ...overrides,
@@ -169,6 +170,44 @@ describe('getLiveDebuggerPlugin', () => {
                 const result2 = handler('function g() { return 2; }', '/src/b.ts');
                 expect(result2).toBeNull();
             });
+        });
+    });
+
+    describe('exportedOnly', () => {
+        it('should skip files without export syntax before parsing', () => {
+            const contextWithLogger = getContextMock({
+                buildRoot: '/',
+                getLogger: jest.fn(() => mockLog),
+            });
+            const makeTransform = (exportedOnlyDepth: number | undefined) => {
+                const { handler } = getTransformHook(
+                    getLiveDebuggerPlugin(makeOptions({ exportedOnlyDepth }), contextWithLogger),
+                );
+                return (code: string, id: string) => handler.call(mockBuildContext, code, id);
+            };
+
+            // Without exportedOnly, unparseable JS attempts parsing and logs an error.
+            expect(makeTransform(undefined)('function broken( {', '/src/internal.ts')).toBeNull();
+            expect(mockLog.error).toHaveBeenCalledTimes(1);
+
+            mockLog.error.mockClear();
+
+            // With exportedOnly enabled, the HAS_EXPORT_SYNTAX fast-path skips parsing altogether.
+            expect(makeTransform(0)('function broken( {', '/src/internal.ts')).toBeNull();
+            expect(mockLog.error).not.toHaveBeenCalled();
+        });
+
+        it('should pass exportedOnlyDepth through to the transform handler', () => {
+            const code = [
+                'function helper(x) { return x + 1; }',
+                'export function entry(x) { return helper(x); }',
+            ].join('\n');
+
+            const depth0 = getHandler(makeOptions({ exportedOnlyDepth: 0 }))(code, '/src/api.ts');
+            const depth1 = getHandler(makeOptions({ exportedOnlyDepth: 1 }))(code, '/src/api.ts');
+
+            expect(depth0?.code.match(/globalThis\.\$dd\?\./g)).toHaveLength(1);
+            expect(depth1?.code.match(/globalThis\.\$dd\?\./g)).toHaveLength(2);
         });
     });
 

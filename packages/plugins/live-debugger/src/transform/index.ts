@@ -14,6 +14,7 @@ import type { DecoratorSyntax, FunctionKind } from '../types';
 
 import type { BabelPath, BabelTypesModule } from './babel-path.types';
 import { resolveCjsDefaultExport } from './cjs-interop';
+import { HAS_EXPORT_SYNTAX, collectExportedReachableFunctions } from './exportedReachability';
 import { getFunctionIdPath } from './functionIdPath';
 import { createFunctionIdGenerator, createFunctionIdHasher, getFunctionName } from './functionId';
 import type { ReadableFunctionIds } from './functionId';
@@ -161,6 +162,7 @@ function isMissingPeerDepError(error: unknown): error is NodeModuleError {
 }
 
 export const HAS_FUNCTION_SYNTAX = /\bfunction\b|=>|\bclass\b|\)\s*\{/;
+export { HAS_EXPORT_SYNTAX };
 
 interface ReturnInfo {
     start: number;
@@ -228,6 +230,9 @@ export interface TransformOptions {
     namedOnly: boolean;
     // Minimum own AST node count of a function body to instrument; 0 disables skipping.
     minFunctionSize?: number;
+    // When set, only instrument exported functions (0) and same-file functions reachable
+    // within `exportedOnlyDepth` call/reference/nesting hops. Undefined disables filtering.
+    exportedOnlyDepth?: number;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
     // Whether the bundler is known to make `this` at the top level of an ES module `undefined`.
@@ -278,6 +283,7 @@ export function transformCode(options: TransformOptions): TransformResult {
         functionTypes,
         namedOnly,
         minFunctionSize = 0,
+        exportedOnlyDepth,
         decorators,
         exceptionReplay,
         hasUndefinedTopLevelThis,
@@ -316,12 +322,42 @@ export function transformCode(options: TransformOptions): TransformResult {
         };
     }
 
+    if (exportedOnlyDepth !== undefined && !HAS_EXPORT_SYNTAX.test(code)) {
+        return {
+            code,
+            readableIds: {},
+            failedCount,
+            instrumentedCount,
+            skippedByCommentCount,
+            skippedFileCount: 0,
+            skippedUnsupportedCount,
+            totalFunctions,
+        };
+    }
+
     getTransformRuntime();
     const ast = parse(code, {
         sourceType: 'unambiguous',
         plugins: getParserPlugins(decorators),
         sourceFilename: filePath,
     });
+
+    const exportedReachableFunctions =
+        exportedOnlyDepth !== undefined
+            ? collectExportedReachableFunctions(ast, exportedOnlyDepth, traverse, babelTypes)
+            : undefined;
+    if (exportedReachableFunctions && exportedReachableFunctions.size === 0) {
+        return {
+            code,
+            readableIds: {},
+            failedCount,
+            instrumentedCount,
+            skippedByCommentCount,
+            skippedFileCount: 0,
+            skippedUnsupportedCount,
+            totalFunctions,
+        };
+    }
 
     // Babel parses a file as a module when it has module syntax, such as `import` or `export`.
     // Other files keep `this`: they may be CommonJS, which a later plugin can still convert.
@@ -412,6 +448,11 @@ export function transformCode(options: TransformOptions): TransformResult {
                     minFunctionSize > 0 &&
                     isFunctionSmallerThan(path.node, minFunctionSize, babelTypes)
                 ) {
+                    skippedUnsupportedCount++;
+                    return;
+                }
+
+                if (exportedReachableFunctions && !exportedReachableFunctions.has(path.node)) {
                     skippedUnsupportedCount++;
                     return;
                 }

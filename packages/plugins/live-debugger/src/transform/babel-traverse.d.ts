@@ -23,8 +23,26 @@ declare module '@babel/traverse' {
     }
 
     interface Visitor {
+        AssignmentExpression?:
+            | VisitorHandler<t.AssignmentExpression>
+            | VisitorHandlers<t.AssignmentExpression>;
         Class?: VisitorHandler<t.Class> | VisitorHandlers<t.Class>;
         Function?: VisitorHandler<t.Function> | VisitorHandlers<t.Function>;
+        Identifier?: VisitorHandler<t.Identifier> | VisitorHandlers<t.Identifier>;
+        JSXOpeningElement?:
+            | VisitorHandler<t.JSXOpeningElement>
+            | VisitorHandlers<t.JSXOpeningElement>;
+        MemberExpression?: VisitorHandler<t.MemberExpression> | VisitorHandlers<t.MemberExpression>;
+        ObjectExpression?: VisitorHandler<t.ObjectExpression> | VisitorHandlers<t.ObjectExpression>;
+        OptionalMemberExpression?:
+            | VisitorHandler<t.OptionalMemberExpression>
+            | VisitorHandlers<t.OptionalMemberExpression>;
+        TSModuleDeclaration?:
+            | VisitorHandler<t.TSModuleDeclaration>
+            | VisitorHandlers<t.TSModuleDeclaration>;
+        VariableDeclarator?:
+            | VisitorHandler<t.VariableDeclarator>
+            | VisitorHandlers<t.VariableDeclarator>;
     }
 
     function traverse(ast: object, visitor: Visitor): void;

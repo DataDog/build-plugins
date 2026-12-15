@@ -1562,6 +1562,709 @@ describe('transformCode', () => {
         });
     });
 
+    describe('exportedOnly filtering', () => {
+        it('should instrument only exported functions at depth 0 without traversing deeper', () => {
+            const code = [
+                'export function direct(x) {',
+                '    const inner = () => helper(x);',
+                '    return inner();',
+                '}',
+                'export const arrow = (a) => a + 1;',
+                'export default function fallback() { return 0; }',
+                'function separated() { return 1; }',
+                'export { separated as renamed };',
+                'const impl = () => 2;',
+                'const alias = impl;',
+                'export { alias };',
+                'let assigned;',
+                'assigned = () => 3;',
+                'export { assigned };',
+                'function helper(n) { return n * 2; }',
+                'const unused = () => 99;',
+            ].join('\n');
+
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                exportedOnlyDepth: 0,
+            });
+
+            expect(Object.values(result.readableIds)).toEqual([
+                'src/utils.ts;direct',
+                'src/utils.ts;arrow',
+                'src/utils.ts;fallback',
+                'src/utils.ts;separated',
+                'src/utils.ts;impl',
+                'src/utils.ts;assigned',
+            ]);
+            expect(result.instrumentedCount).toBe(6);
+            expect(result.code).not.toContain(probeLookup('src/utils.ts;direct/inner'));
+            expect(result.code).not.toContain(probeLookup('src/utils.ts;helper'));
+            expect(result.code).not.toContain(probeLookup('src/utils.ts;unused'));
+        });
+
+        it('should skip files with no exports or only non-function exports', () => {
+            const noExports = transformCode({
+                ...BASE_OPTIONS,
+                code: 'function helper() { return 1; } const fn = () => 2;',
+                exportedOnlyDepth: 0,
+            });
+            expect(noExports.instrumentedCount).toBe(0);
+            expect(noExports.code).not.toContain('globalThis.$dd');
+
+            const nonFnExports = transformCode({
+                ...BASE_OPTIONS,
+                code: [
+                    'export type User = { id: string };',
+                    'export const VERSION = "1.0.0";',
+                    'export { other } from "./other";',
+                    'function helper() { return 1; }',
+                ].join('\n'),
+                exportedOnlyDepth: 2,
+            });
+            expect(nonFnExports.instrumentedCount).toBe(0);
+            expect(nonFnExports.code).not.toContain('globalThis.$dd');
+        });
+
+        it('should unwrap HOF-wrapped exports (memo, forwardRef, debounce, curried HOFs)', () => {
+            const code = [
+                'export const UserCard = React.memo(function UserCard(props) {',
+                '    const onClick = () => helper(props);',
+                '    return onClick;',
+                '});',
+                'export const TextInput = forwardRef((props, ref) => ({ props, ref }));',
+                'export const saveSettings = debounce(async (settings) => settings, 300);',
+                'function Checkout(props) { return props; }',
+                'export default connect(function mapState(s) { return s; })(withErrorBoundary(Checkout));',
+                'function helper(p) { return p; }',
+            ].join('\n');
+
+            const depth0 = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                exportedOnlyDepth: 0,
+            });
+
+            expect(Object.values(depth0.readableIds)).toEqual([
+                'src/utils.ts;UserCard',
+                'src/utils.ts;<anonymous>',
+                'src/utils.ts;<anonymous>#1',
+                'src/utils.ts;Checkout',
+                'src/utils.ts;mapState',
+            ]);
+            expect(depth0.code).not.toContain(probeLookup('src/utils.ts;UserCard/onClick'));
+            expect(depth0.code).not.toContain(probeLookup('src/utils.ts;helper'));
+        });
+
+        it('should handle exported classes, singletons, private methods, and class inheritance', () => {
+            const code = [
+                'class Base {',
+                '    protected baseWork() { return this.basePrivate(); }',
+                '    private basePrivate() { return 1; }',
+                '}',
+                'export class UserService extends Base {',
+                '    constructor() { super(); this.#init(); }',
+                '    public getUser() { return this.fetchUser(); }',
+                '    handleSave = debounce(() => this.#save(), 200);',
+                '    private fetchUser() { return super.baseWork(); }',
+                '    #init() { return 0; }',
+                '    #save() { return 2; }',
+                '    #unused() { return 3; }',
+                '}',
+                'class CacheService {',
+                '    get() { return this.read(); }',
+                '    private read() { return 4; }',
+                '}',
+                'export const cache = new CacheService();',
+            ].join('\n');
+
+            const depth0 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 0 });
+            expect(Object.values(depth0.readableIds)).toEqual([
+                'src/utils.ts;UserService.getUser',
+                'src/utils.ts;UserService/<anonymous>',
+                'src/utils.ts;CacheService.get',
+            ]);
+
+            const depth1 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 1 });
+            expect(Object.values(depth1.readableIds)).toEqual([
+                'src/utils.ts;UserService.getUser',
+                'src/utils.ts;UserService/<anonymous>',
+                'src/utils.ts;UserService.fetchUser',
+                'src/utils.ts;UserService.#init',
+                'src/utils.ts;UserService.#save',
+                'src/utils.ts;CacheService.get',
+                'src/utils.ts;CacheService.read',
+            ]);
+
+            const depth2 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 2 });
+            expect(Object.values(depth2.readableIds)).toContain('src/utils.ts;Base.baseWork');
+            expect(Object.values(depth2.readableIds)).not.toContain(
+                'src/utils.ts;Base.basePrivate',
+            );
+            expect(Object.values(depth2.readableIds)).not.toContain(
+                'src/utils.ts;UserService.#unused',
+            );
+        });
+
+        it('should follow intra-module call chains up to the configured depth without looping on cycles', () => {
+            const code = [
+                'export function entry(x) { return step1(x); }',
+                'function step1(x) { return step2.call(null, x); }',
+                'function step2(x) { return x > 0 ? step3(x) : step1(x + 1); }',
+                'function step3(x) { return x; }',
+                'function unreachable() { return 0; }',
+            ].join('\n');
+
+            const depth0 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 0 });
+            expect(Object.values(depth0.readableIds)).toEqual(['src/utils.ts;entry']);
+
+            const depth1 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 1 });
+            expect(Object.values(depth1.readableIds)).toEqual([
+                'src/utils.ts;entry',
+                'src/utils.ts;step1',
+            ]);
+
+            const depth2 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 2 });
+            expect(Object.values(depth2.readableIds)).toEqual([
+                'src/utils.ts;entry',
+                'src/utils.ts;step1',
+                'src/utils.ts;step2',
+            ]);
+
+            const depth3 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 3 });
+            expect(Object.values(depth3.readableIds)).toEqual([
+                'src/utils.ts;entry',
+                'src/utils.ts;step1',
+                'src/utils.ts;step2',
+                'src/utils.ts;step3',
+            ]);
+        });
+
+        it('should resolve selective object member calls without instrumenting sibling members', () => {
+            const code = [
+                'const utils = {',
+                '    used(x) { return x + 1; },',
+                '    unused(x) { return x - 1; },',
+                '};',
+                'export function run(x) { return utils.used(x); }',
+            ].join('\n');
+
+            const depth1 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 1 });
+            expect(Object.values(depth1.readableIds)).toEqual([
+                'src/utils.ts;used',
+                'src/utils.ts;run',
+            ]);
+        });
+
+        it('should compose orthogonally with namedOnly for nested callbacks and helpers', () => {
+            const code = [
+                'export function Page(items) {',
+                '    const ids = items.map((x) => formatItem(x));',
+                '    const onClick = () => ids;',
+                '    return formatList(onClick());',
+                '}',
+                'function formatList(ids) { return ids; }',
+                'function formatItem(x) { return x.id; }',
+            ].join('\n');
+
+            const depth1All = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                exportedOnlyDepth: 1,
+                namedOnly: false,
+            });
+            expect(Object.values(depth1All.readableIds)).toEqual([
+                'src/utils.ts;Page',
+                'src/utils.ts;Page/<anonymous>',
+                'src/utils.ts;Page/onClick',
+                'src/utils.ts;formatList',
+            ]);
+
+            const depth1Named = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                exportedOnlyDepth: 1,
+                namedOnly: true,
+            });
+            expect(Object.values(depth1Named.readableIds)).toEqual([
+                'src/utils.ts;Page',
+                'src/utils.ts;Page/onClick',
+                'src/utils.ts;formatList',
+            ]);
+
+            // At depth 2 + namedOnly, `formatItem` (called inside the anonymous `.map` callback)
+            // is reachable and named, while the anonymous callback itself remains skipped.
+            const depth2Named = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                exportedOnlyDepth: 2,
+                namedOnly: true,
+            });
+            expect(Object.values(depth2Named.readableIds)).toEqual([
+                'src/utils.ts;Page',
+                'src/utils.ts;Page/onClick',
+                'src/utils.ts;formatList',
+                'src/utils.ts;formatItem',
+            ]);
+        });
+
+        it('should support CommonJS exports and ignore shadowed local exports bindings', () => {
+            const cjsCode = [
+                'function helper() { return 1; }',
+                'function direct() { return helper(); }',
+                'module.exports = { direct, inline: () => 2 };',
+                'exports.extra = () => 3;',
+                'Object.assign(exports, { assigned() { return 4; } });',
+                'function unused() { return 5; }',
+            ].join('\n');
+
+            const cjsDepth0 = transformCode({
+                ...BASE_OPTIONS,
+                filePath: '/repo/src/cjs.js',
+                repositoryRoot: '/repo',
+                code: cjsCode,
+                exportedOnlyDepth: 0,
+            });
+            expect(Object.values(cjsDepth0.readableIds)).toEqual([
+                'src/cjs.js;direct',
+                'src/cjs.js;inline',
+                'src/cjs.js;exports.extra',
+                'src/cjs.js;assigned',
+            ]);
+
+            const shadowedCode = ['const exports = {};', 'exports.notExported = () => 1;'].join(
+                '\n',
+            );
+            const shadowed = transformCode({
+                ...BASE_OPTIONS,
+                filePath: 'src/shadowed.js',
+                code: shadowedCode,
+                exportedOnlyDepth: 0,
+            });
+            expect(shadowed.instrumentedCount).toBe(0);
+        });
+
+        it('should support TypeScript export = and namespaces', () => {
+            const tsExportEq = transformCode({
+                ...BASE_OPTIONS,
+                code: 'function main() { return helper(); } function helper() { return 1; } export = main;',
+                exportedOnlyDepth: 0,
+            });
+            expect(Object.values(tsExportEq.readableIds)).toEqual(['src/utils.ts;main']);
+
+            const nsCode = [
+                'export namespace Api {',
+                '    export function fetch() { return internal(); }',
+                '    function internal() { return 1; }',
+                '}',
+                'namespace LocalHelpers {',
+                '    export function clean(s: string) { return s.trim(); }',
+                '    export function unused(s: string) { return s; }',
+                '}',
+                'export function run(s: string) { return LocalHelpers.clean(s); }',
+            ].join('\n');
+
+            const nsDepth0 = transformCode({ ...BASE_OPTIONS, code: nsCode, exportedOnlyDepth: 0 });
+            expect(Object.values(nsDepth0.readableIds)).toEqual([
+                'src/utils.ts;fetch',
+                'src/utils.ts;run',
+            ]);
+
+            const nsDepth1 = transformCode({ ...BASE_OPTIONS, code: nsCode, exportedOnlyDepth: 1 });
+            expect(Object.values(nsDepth1.readableIds)).toEqual([
+                'src/utils.ts;fetch',
+                'src/utils.ts;internal',
+                'src/utils.ts;clean',
+                'src/utils.ts;run',
+            ]);
+        });
+
+        it('should preserve duplicate function ID suffixes when earlier non-exported functions are skipped', () => {
+            const code = [
+                'if (a) { function f() { return 1; } }',
+                'export function f() { return 2; }',
+            ].join('\n');
+
+            const baseline = transformCode({ ...BASE_OPTIONS, code });
+            const filtered = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 0 });
+
+            expect(Object.values(baseline.readableIds)).toEqual([
+                'src/utils.ts;f',
+                'src/utils.ts;f#1',
+            ]);
+            expect(Object.values(filtered.readableIds)).toEqual(['src/utils.ts;f#1']);
+        });
+
+        it('should follow JSX component references and ignore intrinsic HTML tags', () => {
+            const code = [
+                'function div() { return "shadow"; }',
+                'function Row() { return <span />; }',
+                'const Icons = { Star() { return <svg />; }, Unused() { return <svg />; } };',
+                'export function Page() { return <div><Row /><Icons.Star /></div>; }',
+            ].join('\n');
+
+            const depth1 = transformCode({
+                ...BASE_OPTIONS,
+                filePath: '/src/Page.tsx',
+                code,
+                exportedOnlyDepth: 1,
+            });
+            expect(Object.values(depth1.readableIds)).toEqual([
+                'src/Page.tsx;Row',
+                'src/Page.tsx;Star',
+                'src/Page.tsx;Page',
+            ]);
+        });
+
+        it('should resolve shadowed function declarations and ignore TypeScript type-only references', () => {
+            const code = [
+                'class InternalModel { method() { return 1; } }',
+                'function typeOnlyHelper() { return 2; }',
+                'function format(format: string) { return format.trim(); }',
+                'export function run(model: InternalModel): ReturnType<typeof typeOnlyHelper> {',
+                '    return format(String(model)) as unknown as ReturnType<typeof typeOnlyHelper>;',
+                '}',
+            ].join('\n');
+
+            const depth1 = transformCode({ ...BASE_OPTIONS, code, exportedOnlyDepth: 1 });
+            expect(Object.values(depth1.readableIds)).toEqual([
+                'src/utils.ts;format',
+                'src/utils.ts;run',
+            ]);
+        });
+
+        it('should resolve member-expression exports, selective destructuring, .bind, and fluent chains', () => {
+            const memberAndDestructureCode = [
+                'const api = { run() { return 1; }, onlyBound() { return 10; }, unused() { return 2; } };',
+                'export const run = api.run;',
+                'export const boundMethod = api.onlyBound.bind(api);',
+                'function memberBound() { return 11; }',
+                'const boundObj = { exec: memberBound.bind(null), skippedMember() { return 12; } };',
+                'export const boundExec = boundObj.exec;',
+                'function assignedBound() { return 14; }',
+                'const assignedObj: Record<string, () => number> = {};',
+                'assignedObj.exec = assignedBound.bind(null);',
+                'export const assignedExec = assignedObj.exec;',
+                'const sub = { leaf() { return 6; }, ignored() { return 7; } };',
+                'const nested = { sub };',
+                'const s = nested.sub;',
+                'export const leaf = s.leaf;',
+                'export const { picked } = { picked() { return 3; }, skipped() { return 4; } };',
+                'function target() { return 5; }',
+                'function partialArg() { return 18; }',
+                'const bindCtx = { ctxUnused() { return 19; } };',
+                'export const bound = target.bind(bindCtx, partialArg);',
+                'function customBindArg() { return 20; }',
+                'const customBinder = { bind(fn) { return fn; } };',
+                'export const customBound = customBinder.bind(customBindArg);',
+                'function hofRender() { return 16; }',
+                'const eventBus = { bind(fn) { return fn; } };',
+                'const busHolder = { bus: eventBus };',
+                'const hofHandler = createHandler({ render: hofRender, bus: eventBus });',
+                'export const boundHofHandler = hofHandler.bind(null);',
+                'function hofMemberRender() { return 17; }',
+                'const hofMemberHandler = createHandler({ render: hofMemberRender, bus: busHolder.bus });',
+                'export const boundHofMemberHandler = hofMemberHandler.bind(null);',
+                'function classFieldBound() { return 13; }',
+                'export class BoundHost { onClick = classFieldBound.bind(this); }',
+                'export const router = createRouter().get("/a", function getA() {}).post("/b", function postB() {});',
+            ].join('\n');
+
+            const depth0 = transformCode({
+                ...BASE_OPTIONS,
+                code: memberAndDestructureCode,
+                exportedOnlyDepth: 0,
+            });
+            expect(Object.values(depth0.readableIds)).toEqual([
+                'src/utils.ts;run',
+                'src/utils.ts;onlyBound',
+                'src/utils.ts;memberBound',
+                'src/utils.ts;assignedBound',
+                'src/utils.ts;leaf',
+                'src/utils.ts;picked',
+                'src/utils.ts;target',
+                'src/utils.ts;partialArg',
+                'src/utils.ts;bind',
+                'src/utils.ts;hofRender',
+                'src/utils.ts;bind#1',
+                'src/utils.ts;hofMemberRender',
+                'src/utils.ts;classFieldBound',
+                'src/utils.ts;getA',
+                'src/utils.ts;postB',
+            ]);
+            expect(Object.values(depth0.readableIds)).not.toContain('src/utils.ts;ctxUnused');
+            expect(Object.values(depth0.readableIds)).not.toContain('src/utils.ts;customBindArg');
+        });
+
+        it('should track post-declaration assignments on inline exports and Babel CJS chained exports', () => {
+            const inlineAssignCode = [
+                'export const api: Record<string, () => number> = {};',
+                'api.get = () => 1;',
+                'export let late: () => number;',
+                'late = () => 2;',
+                'export function Menu() { return 3; }',
+                'Menu.Item = function MenuItem() { return 4; };',
+            ].join('\n');
+
+            const depth0 = transformCode({
+                ...BASE_OPTIONS,
+                code: inlineAssignCode,
+                exportedOnlyDepth: 0,
+            });
+            expect(Object.values(depth0.readableIds)).toEqual([
+                'src/utils.ts;api.get',
+                'src/utils.ts;late',
+                'src/utils.ts;Menu',
+                'src/utils.ts;MenuItem',
+            ]);
+
+            const babelCjsCode = [
+                'function Foo() { return 1; }',
+                'var _default = exports.default = Foo;',
+                'function unused() { return 2; }',
+            ].join('\n');
+            const cjsResult = transformCode({
+                ...BASE_OPTIONS,
+                filePath: '/repo/src/babel-cjs.js',
+                repositoryRoot: '/repo',
+                code: babelCjsCode,
+                exportedOnlyDepth: 0,
+            });
+            expect(Object.values(cjsResult.readableIds)).toEqual(['src/babel-cjs.js;Foo']);
+        });
+
+        it('should resolve object-method this, nested-class field this, private field aliases, optional chaining, and spread objects', () => {
+            const objectAndSpreadCode = [
+                'const base = { shared() { return 1; }, untouched() { return 2; } };',
+                'const api = {',
+                '    ...base,',
+                '    run() { return this.helper() + this?.optHelper() + this.lateHelper(); },',
+                '    wrapped: debounce(function () { return this.wrappedTarget(); }, 100),',
+                '    helper() { return 3; },',
+                '    optHelper() { return 4; },',
+                '    wrappedTarget() { return 7; },',
+                '    unused() { return 5; },',
+                '};',
+                'api.lateHelper = () => 6;',
+                'const sub = { leaf() { return 8; }, ignored() { return 9; } };',
+                'const nested = { sub };',
+                'const bag = { picked() { return 10; }, unpicked() { return 11; } };',
+                'export function entry() {',
+                '    const { picked } = bag;',
+                '    const s = nested.sub;',
+                '    return api?.run() + api.shared() + api.wrapped() + picked() + s.leaf();',
+                '}',
+            ].join('\n');
+
+            const objDepth2 = transformCode({
+                ...BASE_OPTIONS,
+                code: objectAndSpreadCode,
+                exportedOnlyDepth: 2,
+            });
+            expect(Object.values(objDepth2.readableIds)).toEqual([
+                'src/utils.ts;shared',
+                'src/utils.ts;run',
+                'src/utils.ts;<anonymous>',
+                'src/utils.ts;helper',
+                'src/utils.ts;optHelper',
+                'src/utils.ts;wrappedTarget',
+                'src/utils.ts;api.lateHelper',
+                'src/utils.ts;leaf',
+                'src/utils.ts;picked',
+                'src/utils.ts;entry',
+            ]);
+
+            const classCode = [
+                'function fieldTarget() { return 1; }',
+                'function extHelper() { return 2; }',
+                'export class Service {',
+                '    #handler = fieldTarget;',
+                '    #impl = () => 7;',
+                '    #bound = this.#boundImpl.bind(this);',
+                '    #chained = this.#impl.bind(this);',
+                '    publicAlias = this.#chained;',
+                '    run() { return this.#handler() + this.#bound(); }',
+                '    #boundImpl() { return 3; }',
+                '    #unusedPrivate() { return 4; }',
+                '}',
+                'class BaseSecret {',
+                '    #secret() { return 10; }',
+                '    protected baseHelper() { return 11; }',
+                '}',
+                'const AliasedBase = BaseSecret;',
+                'export class Derived extends AliasedBase {',
+                '    callSuper() { return super.baseHelper() + this.#secret(); }',
+                '    #secret() { return 12; }',
+                '}',
+                'export class Outer {',
+                '    private save() { return 5; }',
+                '    make() {',
+                '        return class Inner {',
+                '            #ext = extHelper;',
+                '            h = () => this.#ext() + this.save();',
+                '            save() { return 6; }',
+                '        };',
+                '    }',
+                '}',
+            ].join('\n');
+
+            const classDepth2 = transformCode({
+                ...BASE_OPTIONS,
+                code: classCode,
+                exportedOnlyDepth: 2,
+            });
+            expect(Object.values(classDepth2.readableIds)).toEqual([
+                'src/utils.ts;fieldTarget',
+                'src/utils.ts;extHelper',
+                'src/utils.ts;Service.#impl',
+                'src/utils.ts;Service.run',
+                'src/utils.ts;Service.#boundImpl',
+                'src/utils.ts;BaseSecret.baseHelper',
+                'src/utils.ts;Derived.callSuper',
+                'src/utils.ts;Derived.#secret',
+                'src/utils.ts;Outer.make',
+                'src/utils.ts;Outer.make/Inner.h',
+                'src/utils.ts;Outer.make/Inner.save',
+            ]);
+            expect(Object.values(classDepth2.readableIds)).not.toContain('src/utils.ts;Outer.save');
+            expect(Object.values(classDepth2.readableIds)).not.toContain(
+                'src/utils.ts;BaseSecret.#secret',
+            );
+        });
+
+        it('should resolve shadowed namespace locals, re-exported namespace aliases, and .call/.bind on functions with properties', () => {
+            const nsCode = [
+                'function impl() { return "outer"; }',
+                'function topHelper() { return "top"; }',
+                'export namespace Api {',
+                '    const impl = () => "inner";',
+                '    export const run = impl;',
+                '}',
+                'namespace LocalHelpers {',
+                '    const clean = () => 1;',
+                '    export const trimmed = clean;',
+                '    export const external = topHelper;',
+                '}',
+                'function baseFn() { return 2; }',
+                'baseFn.sub = () => 3;',
+                'function boundFn() { return 4; }',
+                'boundFn.extra = () => 5;',
+                'function memberBoundTarget() { return 8; }',
+                'const boundApi = { run: memberBoundTarget.bind(null), unused() { return 9; } };',
+                'const spreadBase = { untouched() { return 10; } };',
+                'const rpc = { ...spreadBase, call() { return 6; }, other() { return 7; } };',
+                'export function entry() {',
+                '    return LocalHelpers.trimmed() + LocalHelpers.external() + baseFn.call(null) + boundFn.bind(null)() + boundApi.run() + rpc.call();',
+                '}',
+            ].join('\n');
+
+            const depth0 = transformCode({ ...BASE_OPTIONS, code: nsCode, exportedOnlyDepth: 0 });
+            expect(Object.values(depth0.readableIds)).toEqual([
+                'src/utils.ts;impl#1',
+                'src/utils.ts;entry',
+            ]);
+
+            const depth1 = transformCode({ ...BASE_OPTIONS, code: nsCode, exportedOnlyDepth: 1 });
+            expect(Object.values(depth1.readableIds)).toEqual([
+                'src/utils.ts;topHelper',
+                'src/utils.ts;impl#1',
+                'src/utils.ts;clean',
+                'src/utils.ts;baseFn',
+                'src/utils.ts;boundFn',
+                'src/utils.ts;memberBoundTarget',
+                'src/utils.ts;call',
+                'src/utils.ts;entry',
+            ]);
+        });
+
+        it('should handle cyclic .bind, aliased method .bind, spread this.call(), and native .bind in namespaces', () => {
+            const edgeCode = [
+                'import { importedHelper } from "./ext";',
+                'function cyclicFn() { return 1; }',
+                'cyclicFn.bind = cyclicFn.bind(null);',
+                'const cycA: Record<string, any> = {};',
+                'const cycB: Record<string, any> = {};',
+                'cycA.bind = cycB.bind(null);',
+                'cycB.bind = cycA.bind(null);',
+                'const methodApi = { run() { return 2; }, skipped() { return 3; } };',
+                'const methodAlias = methodApi.run;',
+                'const boundAlias = methodAlias.bind(null);',
+                'const { run: destructuredRun } = methodApi;',
+                'const boundDestructured = destructuredRun.bind(null);',
+                'function assignedMemberTarget() { return 4; }',
+                'const assignedHolder: Record<string, () => number> = {};',
+                'assignedHolder.go = assignedMemberTarget.bind(null);',
+                'const spreadBase = { untouched() { return 7; } };',
+                'const spreadRpc = {',
+                '    ...spreadBase,',
+                '    call() { return 8; },',
+                '    invoke() { return this.call(); },',
+                '};',
+                'export const invokeSpreadRpc = spreadRpc.invoke;',
+                'function outerAlt() { return 15; }',
+                'export namespace BoundNs {',
+                '    function nsMixedLocal() { return 17; }',
+                '    function nsWrappedLocal() { return 18; }',
+                '    const mixedCallee = Math.random() > 0.5 ? outerAlt : nsMixedLocal;',
+                '    const wrappedWithImport = wrap(nsWrappedLocal, importedHelper);',
+                '    export const runMixed = mixedCallee.bind(null);',
+                '    export const runWrapped = wrappedWithImport.bind(null);',
+                '}',
+                'namespace LocalBoundNs {',
+                '    function nsLocalTarget() { return 12; }',
+                '    function nsUnusedSibling() { return 20; }',
+                '    export const runLocal = nsLocalTarget.bind(null);',
+                '    export const unusedLocal = nsUnusedSibling;',
+                '}',
+                'const bindThisObj = { leakedMethod() { return 21; } };',
+                'const bindThisHolder = { ctx: bindThisObj };',
+                'function depth1BindTarget() { return 22; }',
+                'function depth1PartialArg() { return 23; }',
+                'function hofRenderDepth1() { return 13; }',
+                'const depth1EventBus = { bind(fn: () => number) { return fn; } };',
+                'const depth1BusHolder = { bus: depth1EventBus };',
+                'const hofHandlerDepth1 = createHandler({ render: hofRenderDepth1, bus: depth1BusHolder.bus });',
+                'const boundHofDepth1 = hofHandlerDepth1.bind(null);',
+                'export function entry() {',
+                '    const memberBoundAs = methodApi.run.bind(methodApi as any);',
+                '    const nsBound = LocalBoundNs.runLocal.bind(LocalBoundNs);',
+                '    return cyclicFn.bind(null) + cycA.bind(null) + boundAlias() + boundDestructured() + assignedHolder.go() + nsBound() + boundHofDepth1() + memberBoundAs() + depth1BindTarget.bind(bindThisObj, depth1PartialArg)() + depth1BindTarget.bind(bindThisHolder.ctx)();',
+                '}',
+            ].join('\n');
+
+            const depth0 = transformCode({ ...BASE_OPTIONS, code: edgeCode, exportedOnlyDepth: 0 });
+            expect(Object.values(depth0.readableIds)).toEqual([
+                'src/utils.ts;invoke',
+                'src/utils.ts;outerAlt',
+                'src/utils.ts;nsMixedLocal',
+                'src/utils.ts;nsWrappedLocal',
+                'src/utils.ts;entry',
+            ]);
+
+            const depth1 = transformCode({ ...BASE_OPTIONS, code: edgeCode, exportedOnlyDepth: 1 });
+            expect(Object.values(depth1.readableIds)).toEqual([
+                'src/utils.ts;cyclicFn',
+                'src/utils.ts;run',
+                'src/utils.ts;assignedMemberTarget',
+                'src/utils.ts;call',
+                'src/utils.ts;invoke',
+                'src/utils.ts;outerAlt',
+                'src/utils.ts;nsMixedLocal',
+                'src/utils.ts;nsWrappedLocal',
+                'src/utils.ts;nsLocalTarget',
+                'src/utils.ts;depth1BindTarget',
+                'src/utils.ts;depth1PartialArg',
+                'src/utils.ts;hofRenderDepth1',
+                'src/utils.ts;bind',
+                'src/utils.ts;entry',
+            ]);
+            expect(Object.values(depth1.readableIds)).not.toContain('src/utils.ts;untouched');
+            expect(Object.values(depth1.readableIds)).not.toContain('src/utils.ts;skipped');
+            expect(Object.values(depth1.readableIds)).not.toContain('src/utils.ts;nsUnusedSibling');
+            expect(Object.values(depth1.readableIds)).not.toContain('src/utils.ts;leakedMethod');
+        });
+    });
+
     describe('skip comments', () => {
         const SKIP_OPTIONS = { ...BASE_OPTIONS, honorSkipComments: true };
 
