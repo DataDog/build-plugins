@@ -85,8 +85,9 @@ export const getPrivacyPlugin = (
             const map = serializeInputSourceMap(rawMap);
             const result = instrument({ id, code, map }, transformOptions);
             if (result.privacyDictionarySize === 0) {
-                // Leave the module untouched. Returning `{ code }` without a map
-                // makes bundlers drop the sourcemap mappings of earlier transforms.
+                // No literals: leave the module untouched. `null` is the explicit no-op;
+                // `{ code }` without a map would make Rollup and Vite builds drop this
+                // module's sourcemap mappings.
                 return null;
             }
             dictionaryEntryCount += result.privacyDictionarySize;
