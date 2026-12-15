@@ -7,6 +7,7 @@ import { ROOT } from '@dd/tools/constants';
 import { glob } from 'glob';
 import path from 'path';
 
+import type { LiveDebuggerExpectations } from '../assertions/live-debugger';
 import {
     assertLiveDebuggerArtifacts,
     assertLiveDebuggerBuildOutput,
@@ -20,6 +21,7 @@ import type {
     CanaryTarget,
     CanaryVariant,
     CommandSpec,
+    InstrumentedVariant,
     TargetSetupContext,
 } from '../types';
 
@@ -39,6 +41,16 @@ const WEB_UI_BUILD_PLUGIN_CONFIG = 'packages/apps/tools/lib/build-plugin/build-p
 const CANARY_OUTPUT_PREFIX = 'live-debugger-canary';
 const JAVASCRIPT_PATTERNS = ['**/*.js'];
 const DEFAULT_MAX_OLD_SPACE_SIZE_MB = 16_384;
+// Outside public/static, the build's output directory, where Live Debugger
+// refuses to write its symbols. web-ui's .gitignore covers public/scratch.
+const SYMBOLS_DIRECTORY = 'public/scratch';
+
+// web-ui's build config enables Exception Replay. The canary turns off source
+// maps with BUILD_PLUGIN_DISABLE_SOURCEMAPS, so the symbols have no line numbers.
+const LIVE_DEBUGGER_EXPECTATIONS: LiveDebuggerExpectations = {
+    exceptionReplay: true,
+    sourceMaps: false,
+};
 
 // web-ui only turns Live Debugger on in its Rspack builds. When the esbuild phase
 // runs, setup lifts that condition. Rspack builds already meet it, so the other
@@ -165,6 +177,16 @@ const getArtifactSpec = (root: string, phaseId: string, variant: CanaryVariant):
     };
 };
 
+const getSymbolsPath = (root: string, phaseId: string, variant: InstrumentedVariant): string => {
+    return path.resolve(
+        root,
+        SYMBOLS_DIRECTORY,
+        CANARY_OUTPUT_PREFIX,
+        phaseId,
+        `${variant}-symbols.json`,
+    );
+};
+
 const getBuildEnvironment = (variant: CanaryVariant): Record<string, string> => {
     const existingNodeOptions = process.env.NODE_OPTIONS?.trim() ?? '';
     const hasHeapLimit = /--max[-_]old[-_]space[-_]size(?:=|\s)/.test(existingNodeOptions);
@@ -234,8 +256,13 @@ export const createWebUiPhase = (id: WebUiPhaseId): CanaryPhase => {
         getArtifactSpec: (root, variant) => getArtifactSpec(root, id, variant),
         getBuildCommand: (root, variant) => getBuildCommand(root, id, variant),
         getValidationCommand: (root, variant) => getValidationCommand(root, id, variant),
-        assertBuildOutput: assertLiveDebuggerBuildOutput,
-        assertArtifacts: assertLiveDebuggerArtifacts,
+        assertBuildOutput: (result, variant) => {
+            assertLiveDebuggerBuildOutput(result, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        assertArtifacts: async (filePaths, variant) => {
+            await assertLiveDebuggerArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        getSymbolsPath: (root, variant) => getSymbolsPath(root, id, variant),
     };
 };
 
