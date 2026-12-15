@@ -47,7 +47,7 @@ function triggersImportGuard(entryPath: string): Plugin {
                 normalizeViteModuleId(importer) !== entryPath
             ) {
                 this.error(
-                    `${WITH_TRIGGERS}() in ${normalizeViteModuleId(importer)}: call it in the .backend file that exports the function. The build only reads configs there, so this schedule would be dropped.`,
+                    `${WITH_TRIGGERS}() in ${normalizeViteModuleId(importer)}: call it in the .backend file that exports the function. The build only reads configs there, so its triggers would be dropped.`,
                 );
             }
             return null;

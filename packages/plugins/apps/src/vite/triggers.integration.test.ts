@@ -123,7 +123,7 @@ describe('Apps Plugin - backend function triggers from a real Vite build', () =>
                 connectionLabelFallbacks: [],
             },
         });
-        // A scheduled run calls the bundle with the trigger's args, as a frontend call would.
+        // A triggered run calls the bundle with the trigger's args, as a frontend call would.
         const bundle = await zip.file(`backend/${queryName('syncData')}.js`)?.async('string');
         const bundleDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dd-apps-triggers-bundle-'));
         const bundlePath = path.join(bundleDir, 'bundle.mjs');

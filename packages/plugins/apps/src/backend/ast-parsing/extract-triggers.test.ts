@@ -62,6 +62,21 @@ describe('Backend Functions - extractTriggerConfigs', () => {
             },
         },
         {
+            description: 'pass through any Workflow Automation trigger, several per function',
+            code: withConfig(
+                `{ triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }, { scheduleTrigger: { rruleExpression: 'FREQ=DAILY' } }, { incidentCreatedTrigger: { rateLimit: { count: 1, interval: '60s' } } }] }`,
+            ),
+            expected: {
+                syncData: {
+                    triggers: [
+                        { scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } },
+                        { scheduleTrigger: { rruleExpression: 'FREQ=DAILY' } },
+                        { incidentCreatedTrigger: { rateLimit: { count: 1, interval: '60s' } } },
+                    ],
+                },
+            },
+        },
+        {
             description: 'ignore a withTriggers that is not imported from the triggers module',
             code: `import { withTriggers } from './local';
                 export const syncData = withTriggers(async () => {}, ${HOURLY});`,
@@ -112,13 +127,6 @@ describe('Backend Functions - extractTriggerConfigs', () => {
             expected: 'triggers must be a non-empty array.',
         },
         {
-            description: 'two triggers',
-            code: withConfig(
-                `{ triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }, { scheduleTrigger: { rruleExpression: 'FREQ=DAILY' } }] }`,
-            ),
-            expected: 'only one trigger per function is supported.',
-        },
-        {
             description: 'startStepNames',
             code: withConfig(
                 `{ triggers: [{ startStepNames: ['a'], scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }] }`,
@@ -126,21 +134,28 @@ describe('Backend Functions - extractTriggerConfigs', () => {
             expected: 'triggers[0].startStepNames is set by Datadog; remove it.',
         },
         {
-            description: 'another trigger kind',
-            code: withConfig(`{ triggers: [{ monitorTrigger: {} }] }`),
-            expected: 'triggers[0] must be a scheduleTrigger; "monitorTrigger" is not supported.',
-        },
-        {
-            description: 'a missing rruleExpression',
-            code: withConfig(`{ triggers: [{ scheduleTrigger: {} }] }`),
-            expected: 'rruleExpression must be a non-empty string.',
-        },
-        {
-            description: 'an unknown overlapBehavior',
+            description: 'a trigger with two kinds',
             code: withConfig(
-                `{ triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY', overlapBehavior: 'QUEUE' } }] }`,
+                `{ triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' }, monitorTrigger: {} }] }`,
             ),
-            expected: `overlapBehavior must be 'EXCLUSIVE_RUN' or 'OVERLAP_ALLOWED'.`,
+            expected: 'triggers[0] must have exactly one trigger, such as scheduleTrigger.',
+        },
+        {
+            description: 'a trigger kind without the Trigger suffix',
+            code: withConfig(`{ triggers: [{ schedule: {} }] }`),
+            expected: 'triggers[0] must have exactly one trigger, such as scheduleTrigger.',
+        },
+        {
+            description: 'a trigger that is not an object',
+            code: withConfig(`{ triggers: [{ monitorTrigger: true }] }`),
+            expected: 'triggers[0].monitorTrigger must be an object.',
+        },
+        {
+            description: 'a workflow expression in args',
+            code: withConfig(
+                `{ triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }], args: { q: ['{{ Trigger }}'] } }`,
+            ),
+            expected: "args can't contain {{ or ${.",
         },
         {
             description: 'args that are not an object',

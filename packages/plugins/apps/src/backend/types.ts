@@ -10,17 +10,14 @@ export type JsonValue =
     | JsonValue[]
     | { [key: string]: JsonValue };
 
-/** Workflow Automation's schedule trigger shape, the only trigger kind supported for now. */
-export type ScheduleTrigger = {
-    scheduleTrigger: {
-        rruleExpression: string;
-        overlapBehavior?: 'EXCLUSIVE_RUN' | 'OVERLAP_ALLOWED';
-    };
-};
+type JsonObject = { [key: string]: JsonValue };
+
+/** One Workflow Automation trigger in its public shape, e.g. `{ scheduleTrigger: {...} }`. */
+export type Trigger = { [kind: string]: JsonObject };
 
 /** The literal config passed to `withTriggers()` from `@datadog/apps-backend/triggers`. */
 export interface TriggerConfig {
-    triggers: ScheduleTrigger[];
+    triggers: Trigger[];
     /** Passed as the function's only argument on every triggered run. */
     args?: { [key: string]: JsonValue };
 }

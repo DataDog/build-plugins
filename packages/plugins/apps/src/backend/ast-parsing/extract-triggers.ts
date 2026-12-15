@@ -5,7 +5,7 @@
 import type { CallExpression, ImportExpression, Literal, Node, Program } from 'estree';
 
 import { literalProperties } from '../../parameters/extract-parameters';
-import type { JsonValue, ScheduleTrigger, TriggerConfig } from '../types';
+import type { JsonValue, Trigger, TriggerConfig } from '../types';
 
 import { getModuleVariable, type ModuleScopeAnalysis } from './module-scope';
 import { parentsOf } from './walk-ast';
@@ -13,7 +13,6 @@ import { parentsOf } from './walk-ast';
 export const TRIGGERS_MODULE = '@datadog/apps-backend/triggers';
 export const WITH_TRIGGERS = 'withTriggers';
 const CONFIG_KEYS = new Set(['triggers', 'args']);
-const SCHEDULE_KEYS = new Set(['rruleExpression', 'overlapBehavior']);
 
 type JsonObject = { [key: string]: JsonValue };
 
@@ -76,7 +75,20 @@ function rejectUnknownKeys(value: JsonObject, allowed: Set<string>, where: strin
     }
 }
 
-/** Checks the shape the server accepts; rrule semantics and the 5-minute floor are left to it. */
+const hasWorkflowExpression = (value: JsonValue): boolean => {
+    if (typeof value === 'string') {
+        return value.includes('{{') || value.includes('${');
+    }
+    if (Array.isArray(value)) {
+        return value.some(hasWorkflowExpression);
+    }
+    return isJsonObject(value) && Object.values(value).some(hasWorkflowExpression);
+};
+
+/**
+ * Checks the config's shape: each trigger is one Workflow Automation trigger in its public shape,
+ * e.g. `{ scheduleTrigger: {...} }`. Workflow Automation validates the trigger itself at release.
+ */
 export function validateTriggerConfig(config: JsonValue, where: string): TriggerConfig {
     if (!isJsonObject(config)) {
         throw new Error(`${where}: must be an object literal.`);
@@ -86,53 +98,44 @@ export function validateTriggerConfig(config: JsonValue, where: string): Trigger
     if (!Array.isArray(triggers) || triggers.length === 0) {
         throw new Error(`${where}: triggers must be a non-empty array.`);
     }
-    if (triggers.length > 1) {
-        throw new Error(`${where}: only one trigger per function is supported.`);
-    }
-    const [trigger] = triggers;
-    if (!isJsonObject(trigger)) {
-        throw new Error(`${where}: triggers[0] must be an object.`);
-    }
-    if ('startStepNames' in trigger) {
-        throw new Error(`${where}: triggers[0].startStepNames is set by Datadog; remove it.`);
-    }
-    for (const key of Object.keys(trigger)) {
-        if (key !== 'scheduleTrigger') {
+    const checked = triggers.map((trigger, i): Trigger => {
+        if (!isJsonObject(trigger)) {
+            throw new Error(`${where}: triggers[${i}] must be an object.`);
+        }
+        if ('startStepNames' in trigger) {
             throw new Error(
-                `${where}: triggers[0] must be a scheduleTrigger; "${key}" is not supported.`,
+                `${where}: triggers[${i}].startStepNames is set by Datadog; remove it.`,
             );
         }
-    }
-    const schedule = trigger.scheduleTrigger;
-    if (!isJsonObject(schedule)) {
-        throw new Error(`${where}: triggers[0].scheduleTrigger must be an object.`);
-    }
-    rejectUnknownKeys(schedule, SCHEDULE_KEYS, `${where} triggers[0].scheduleTrigger`);
-    const { rruleExpression, overlapBehavior } = schedule;
-    if (typeof rruleExpression !== 'string' || rruleExpression.length === 0) {
-        throw new Error(
-            `${where}: triggers[0].scheduleTrigger.rruleExpression must be a non-empty string.`,
-        );
-    }
-    let scheduleTrigger: ScheduleTrigger['scheduleTrigger'] = { rruleExpression };
-    if (overlapBehavior !== undefined) {
-        if (overlapBehavior !== 'EXCLUSIVE_RUN' && overlapBehavior !== 'OVERLAP_ALLOWED') {
+        const kinds = Object.keys(trigger);
+        if (kinds.length !== 1 || !kinds[0].endsWith('Trigger')) {
             throw new Error(
-                `${where}: triggers[0].scheduleTrigger.overlapBehavior must be 'EXCLUSIVE_RUN' or 'OVERLAP_ALLOWED'.`,
+                `${where}: triggers[${i}] must have exactly one trigger, such as scheduleTrigger.`,
             );
         }
-        scheduleTrigger = { rruleExpression, overlapBehavior };
+        const [kind] = kinds;
+        const value = trigger[kind];
+        if (!isJsonObject(value)) {
+            throw new Error(`${where}: triggers[${i}].${kind} must be an object.`);
+        }
+        return { [kind]: value };
+    });
+    if (args !== undefined) {
+        if (!isJsonObject(args)) {
+            throw new Error(`${where}: args must be an object.`);
+        }
+        // The workflow stores args in a step where Workflow Automation rejects expressions.
+        if (hasWorkflowExpression(args)) {
+            throw new Error(`${where}: args can't contain {{ or \${.`);
+        }
     }
-    if (args !== undefined && !isJsonObject(args)) {
-        throw new Error(`${where}: args must be an object.`);
-    }
-    return { triggers: [{ scheduleTrigger }], ...(args === undefined ? {} : { args }) };
+    return { triggers: checked, ...(args === undefined ? {} : { args }) };
 }
 
 /**
  * Reads every `export const name = withTriggers(fn, {...})` in one compiled backend module, keyed
  * by export name. The call is found through the binding imported from `TRIGGERS_MODULE`, and every
- * other use of it fails the build: a schedule the build can't read must never be silently dropped.
+ * other use of it fails the build: a trigger the build can't read must never be silently dropped.
  */
 export function extractTriggerConfigs(
     program: Program,
