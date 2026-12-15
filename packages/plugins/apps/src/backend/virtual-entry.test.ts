@@ -2,6 +2,8 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+/* global globalThis */
+
 import * as shared from '@dd/apps-plugin/backend/shared';
 import {
     BACKEND_FUNCTION_ALIAS,
@@ -350,5 +352,37 @@ describe('Backend Functions - args round-trip via $.backendFunctionArgs', () => 
         const main = buildMainFromSource(source, handler);
         await main({});
         expect(received).toEqual([]);
+    });
+
+    test('Should lift a triggered run context from $.Variables.datadogApps', async () => {
+        const source = generateVirtualEntryContent(
+            'myHandler',
+            '/src/handler.ts',
+            PROJECT_ROOT,
+            false,
+        );
+        let received: unknown[] | undefined;
+        let seen: Record<string, unknown> | undefined;
+        const handler = (...args: unknown[]) => {
+            received = args;
+            seen = (globalThis as { $?: Record<string, unknown> }).$;
+            return 'ok';
+        };
+        const main = buildMainFromSource(source, handler);
+        await main({
+            Source: { incident: 'from WFA' },
+            Trigger: { incident: { id: 1 } },
+            Variables: {
+                datadogApps: {
+                    backendFunctionArgs: [{ full: true }],
+                    Source: { type: 'trigger' },
+                },
+            },
+        });
+        delete (globalThis as { $?: unknown }).$;
+
+        expect(received).toEqual([{ full: true }]);
+        expect(seen?.Source).toEqual({ type: 'trigger' });
+        expect(seen?.Trigger).toEqual({ incident: { id: 1 } });
     });
 });
