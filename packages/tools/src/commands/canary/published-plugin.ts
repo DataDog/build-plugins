@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 
 import { assertJavaScriptSyntax } from './assertions/javascript';
+import type { LiveDebuggerExpectations } from './assertions/live-debugger';
 import { assertLiveDebuggerArtifacts } from './assertions/live-debugger';
 import { getTargetCommandEnvironment } from './environment';
 import type { JsonObject } from './files';
@@ -14,18 +15,14 @@ import { isJsonObject, readJsonObject } from './files';
 import { CanaryCommandError, runCheckedCommand } from './runner';
 import type { CanaryVariant, CommandSpec, TargetSetupContext } from './types';
 
-// Variables that the canary configs read to switch Live Debugger settings.
-export const LIVE_DEBUGGER_ENV = 'BUILD_PLUGIN_LIVE_DEBUGGER';
-export const NAMED_ONLY_ENV = 'BUILD_PLUGIN_LIVE_DEBUGGER_NAMED_ONLY';
-
+const PUBLISHED_PACKAGES_DIRECTORY = 'packages/published';
+const PACKAGE_SCOPE = '@datadog/';
 const LIVE_DEBUGGER_PEER_DEPENDENCIES = ['@babel/parser', '@babel/traverse', '@babel/types'];
 
-// A published bundler plugin that targets install from a packed tarball.
-export type PublishedPlugin = {
-    name: string;
-    // Relative to the build-plugins root.
-    directory: string;
-};
+// The variables that switch Live Debugger settings in the plugin options a
+// target's canary build passes.
+export const LIVE_DEBUGGER_ENV = 'BUILD_PLUGIN_LIVE_DEBUGGER';
+export const NAMED_ONLY_ENV = 'BUILD_PLUGIN_LIVE_DEBUGGER_NAMED_ONLY';
 
 export const getPeerDependencySpecifiers = (
     packageJson: JsonObject,
@@ -55,32 +52,39 @@ export const hasDependency = (packageJson: JsonObject, name: string): boolean =>
 };
 
 // Only Live Debugger settings differ between a target's builds.
-export const getBuildEnvironment = (variant: CanaryVariant): Record<string, string | undefined> => {
+export const getLiveDebuggerBuildEnvironment = (
+    variant: CanaryVariant,
+): Record<string, string | undefined> => {
     const targetEnvironment = getTargetCommandEnvironment(process.env);
     return {
         ...targetEnvironment,
+        // Canary builds aren't usage: outside production, the plugins send no
+        // "Build started" log.
+        BUILD_PLUGINS_ENV: 'development',
         [LIVE_DEBUGGER_ENV]: variant === 'control' ? 'false' : 'true',
         [NAMED_ONLY_ENV]: variant === 'named-only' ? 'true' : 'false',
     };
 };
 
-// For targets without their own output validator.
-export const assertBundleArtifacts = async (
+// Checks the output of a target that has no validator of its own.
+export const assertInstrumentedArtifacts = async (
     filePaths: string[],
     variant: CanaryVariant,
+    expectations: LiveDebuggerExpectations,
 ): Promise<void> => {
     await assertJavaScriptSyntax(filePaths);
-    await assertLiveDebuggerArtifacts(filePaths, variant);
+    await assertLiveDebuggerArtifacts(filePaths, variant, expectations);
 };
 
-// Packs a local published plugin and returns the package specifiers a target
-// installs: the tarball and the Live Debugger Babel peer dependencies at their
-// declared ranges.
+// Packs one of the local published plugins, such as @datadog/vite-plugin, and
+// returns the package specifiers a target installs: the tarball and the Live
+// Debugger Babel peer dependencies at their declared ranges.
 export const packPublishedPlugin = async (
     { buildPluginsRoot, registerCleanup, runCommand }: TargetSetupContext,
     targetId: string,
-    plugin: PublishedPlugin,
+    packageName: `${typeof PACKAGE_SCOPE}${string}`,
 ): Promise<string[]> => {
+    const directoryName = packageName.replace(PACKAGE_SCOPE, '');
     const tmpDirectory = os.tmpdir();
     const packDirectory = path.resolve(
         tmpDirectory,
@@ -88,7 +92,6 @@ export const packPublishedPlugin = async (
     );
     // A unique tarball path keeps the target's package manager from reusing a
     // cached copy from a previous run.
-    const directoryName = path.basename(plugin.directory);
     const tarballPath = path.resolve(packDirectory, `datadog-${directoryName}.tgz`);
 
     registerCleanup({
@@ -103,14 +106,19 @@ export const packPublishedPlugin = async (
     // without modifying the build-plugins checkout.
     const packSpec: CommandSpec = {
         command: 'yarn',
-        args: ['workspace', plugin.name, 'pack', '--out', tarballPath],
+        args: ['workspace', packageName, 'pack', '--out', tarballPath],
         cwd: buildPluginsRoot,
-        label: `pack ${plugin.name}`,
+        label: `pack ${packageName}`,
     };
     await runCheckedCommand(runCommand, packSpec);
 
-    const packageJsonPath = path.resolve(buildPluginsRoot, plugin.directory, 'package.json');
+    const packageJsonPath = path.resolve(
+        buildPluginsRoot,
+        PUBLISHED_PACKAGES_DIRECTORY,
+        directoryName,
+        'package.json',
+    );
     const packageJson = await readJsonObject(packageJsonPath);
-    const peerDependencies = getPeerDependencySpecifiers(packageJson, plugin.name);
-    return [`${plugin.name}@file:${tarballPath}`, ...peerDependencies];
+    const peerDependencies = getPeerDependencySpecifiers(packageJson, packageName);
+    return [`${packageName}@file:${tarballPath}`, ...peerDependencies];
 };

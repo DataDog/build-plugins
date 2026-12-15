@@ -3,14 +3,11 @@
 // Copyright 2019-Present Datadog, Inc.
 
 import { outputFile, outputJson, rm } from '@dd/core/helpers/fs';
-import { SYMBOL_TABLE_PATH_ENV } from '@dd/live-debugger-plugin/constants';
-import { isInsideDirectory } from '@dd/live-debugger-plugin/transform/functionIdPath';
 import os from 'os';
 import path from 'path';
 
 import { LIVE_DEBUGGER_ENV, NAMED_ONLY_ENV } from '../published-plugin';
-import type { CanaryPhase, InstrumentedVariant } from '../types';
-import { INSTRUMENTED_VARIANTS } from '../types';
+import type { CanaryPhase } from '../types';
 
 import { createPhpMyAdminPhase } from './phpmyadmin';
 
@@ -29,15 +26,6 @@ const getInstrumentedFunction = (functionId: string): string => {
         '  try { return 1; } catch ($dd_e) { if ($dd_p) $dd_throw($dd_p, $dd_e); throw $dd_e; }',
         '}',
     ].join('\n');
-};
-
-// Where an instrumented build of the phase writes its Live Debugger symbols.
-const getSymbolsPath = (phase: CanaryPhase, root: string, variant: InstrumentedVariant): string => {
-    const symbolsPath = phase.getBuildCommand(root, variant).env?.[SYMBOL_TABLE_PATH_ENV];
-    if (!symbolsPath) {
-        throw new Error(`The ${variant} build has no symbols path.`);
-    }
-    return symbolsPath;
 };
 
 // Writes phpMyAdmin's main file, and an instrumented chunk of the named-only
@@ -82,17 +70,14 @@ describe('phpMyAdmin canary target', () => {
         expect(control.env).toEqual({
             ...allFunctions.env,
             [LIVE_DEBUGGER_ENV]: 'false',
-            [SYMBOL_TABLE_PATH_ENV]: undefined,
         });
         expect(namedOnly.env).toEqual({
             ...allFunctions.env,
             [NAMED_ONLY_ENV]: 'true',
-            [SYMBOL_TABLE_PATH_ENV]: `${OUTPUT_ROOT}/named-only/live-debugger-symbols.json`,
         });
         expect(allFunctions.env).toMatchObject({
             [LIVE_DEBUGGER_ENV]: 'true',
             [NAMED_ONLY_ENV]: 'false',
-            [SYMBOL_TABLE_PATH_ENV]: `${OUTPUT_ROOT}/all-functions/live-debugger-symbols.json`,
         });
         expect(controlArgs).toBe(expectedControlArgs);
         expect(allFunctionsArgs).toBe(expectedAllFunctionsArgs);
@@ -111,22 +96,6 @@ describe('phpMyAdmin canary target', () => {
         expect(artifacts.roots).toEqual([outputPath]);
     });
 
-    test.each(INSTRUMENTED_VARIANTS)(
-        'should have the %s build write its symbols outside its output directory',
-        (variant) => {
-            const phase = createPhpMyAdminPhase(PHPMYADMIN_ROOT);
-            const symbolsPath = getSymbolsPath(phase, PHPMYADMIN_ROOT, variant);
-            const { roots } = phase.getArtifactSpec(PHPMYADMIN_ROOT, variant);
-            const rootsAroundSymbols = roots.filter((outputRoot) => {
-                return isInsideDirectory(symbolsPath, outputRoot);
-            });
-
-            // Live Debugger doesn't write its symbols inside the output directory.
-            expect(roots).not.toHaveLength(0);
-            expect(rootsAroundSymbols).toEqual([]);
-        },
-    );
-
     test("should check the source maps against phpMyAdmin's files", async () => {
         const phase = createPhpMyAdminPhase(TEST_ROOT);
         const chunkPath = await writeNamedOnlyBuild(phase, 'var onLoad = function () {};');
@@ -136,15 +105,27 @@ describe('phpMyAdmin canary target', () => {
         await expect(assertion).rejects.toThrow(`shows other content for ${MAIN_SOURCE}`);
     });
 
-    test('should read the symbols where the build writes them', async () => {
+    test("should accept source maps that show phpMyAdmin's files as they are", async () => {
         const phase = createPhpMyAdminPhase(TEST_ROOT);
-        const symbolsPath = getSymbolsPath(phase, TEST_ROOT, 'named-only');
-        // The checks that run before the symbols one need an instrumented chunk
-        // whose source map shows phpMyAdmin's file as it is.
         const chunkPath = await writeNamedOnlyBuild(phase, MAIN_CONTENT);
 
         const assertion = phase.assertArtifacts?.([chunkPath], 'named-only');
 
-        await expect(assertion).rejects.toThrow(symbolsPath);
+        await expect(assertion).resolves.toBeUndefined();
+    });
+
+    test('should require a function from a TypeScript file in the symbols', async () => {
+        await rm(TEST_ROOT);
+        const phase = createPhpMyAdminPhase(TEST_ROOT);
+        const symbolsPath = phase.getSymbolsPath(TEST_ROOT, 'named-only');
+        const symbols = {
+            language: 'browser',
+            scopes: [{ scope_type: 'MODULE', name: MAIN_FILE, source_file: MAIN_FILE }],
+        };
+        await outputJson(symbolsPath, symbols);
+
+        const assertion = phase.assertSymbols?.(symbolsPath);
+
+        await expect(assertion).rejects.toThrow('contain no function from a .ts file');
     });
 });

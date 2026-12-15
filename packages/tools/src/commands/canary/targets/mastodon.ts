@@ -6,10 +6,16 @@ import { existsSync, outputFile, rm } from '@dd/core/helpers/fs';
 import { ROOT } from '@dd/tools/constants';
 import path from 'path';
 
+import type { LiveDebuggerExpectations } from '../assertions/live-debugger';
 import { assertLiveDebuggerBuildOutput } from '../assertions/live-debugger';
 import { getTargetCommandEnvironment } from '../environment';
 import { readFiles, readJsonObject, restoreSnapshots } from '../files';
-import { assertBundleArtifacts, getBuildEnvironment, hasDependency } from '../published-plugin';
+import {
+    assertInstrumentedArtifacts,
+    getLiveDebuggerBuildEnvironment,
+    hasDependency,
+    packPublishedPlugin,
+} from '../published-plugin';
 import { CanaryCommandError, runCheckedCommand } from '../runner';
 import type {
     ArtifactSpec,
@@ -17,9 +23,10 @@ import type {
     CanaryTarget,
     CanaryVariant,
     CommandSpec,
+    InstrumentedVariant,
     TargetSetupContext,
 } from '../types';
-import { getCanaryViteConfig, packVitePlugin, VITE_PACKAGE } from '../vite-plugin';
+import { getCanaryViteConfig, VITE_PACKAGE } from '../vite-plugin';
 
 const TARGET_ID = 'mastodon';
 const MASTODON_PACKAGE_NAME = '@mastodon/mastodon';
@@ -33,10 +40,22 @@ const CANARY_OUTPUT_DIRECTORY = 'build/live-debugger-canary';
 const JAVASCRIPT_PATTERNS = ['**/*.js'];
 const PHASE_ID = 'app';
 
+// Mastodon is the Vite target that covers Exception Replay; the others cover the
+// default. Its Vite config emits source maps.
+const LIVE_DEBUGGER_EXPECTATIONS: LiveDebuggerExpectations = {
+    exceptionReplay: true,
+    sourceMaps: true,
+};
+
 // Mastodon's Vite config sets `root` to app/javascript, and Vite resolves a
 // relative --outDir against that root, so the build gets an absolute path.
 const getOutputDirectory = (root: string, variant: CanaryVariant): string => {
     return path.resolve(root, CANARY_OUTPUT_DIRECTORY, PHASE_ID, variant);
+};
+
+// Next to the variant's output directory.
+const getSymbolsPath = (root: string, variant: InstrumentedVariant): string => {
+    return path.resolve(root, CANARY_OUTPUT_DIRECTORY, PHASE_ID, `${variant}-symbols.json`);
 };
 
 const getArtifactSpec = (root: string, variant: CanaryVariant): ArtifactSpec => {
@@ -60,7 +79,7 @@ const getBuildCommand = (root: string, variant: CanaryVariant): CommandSpec => {
             '--emptyOutDir',
         ],
         cwd: root,
-        env: getBuildEnvironment(variant),
+        env: getLiveDebuggerBuildEnvironment(variant),
         label: `${PHASE_ID} ${variant} build`,
     };
 };
@@ -72,8 +91,13 @@ export const createMastodonPhase = (): CanaryPhase => {
         localPackages: [VITE_PACKAGE],
         getArtifactSpec,
         getBuildCommand,
-        assertBuildOutput: assertLiveDebuggerBuildOutput,
-        assertArtifacts: assertBundleArtifacts,
+        assertBuildOutput: (result, variant) => {
+            assertLiveDebuggerBuildOutput(result, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        assertArtifacts: async (filePaths, variant) => {
+            await assertInstrumentedArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        getSymbolsPath,
     };
 };
 
@@ -128,7 +152,7 @@ const setupMastodon = async (context: TargetSetupContext): Promise<void> => {
     const lockfilePath = path.resolve(root, MASTODON_LOCKFILE);
     const dependencySnapshots = await readFiles([packageJsonPath, lockfilePath]);
     const targetEnvironment = getTargetCommandEnvironment(process.env);
-    const packageSpecifiers = await packVitePlugin(context, TARGET_ID);
+    const packageSpecifiers = await packPublishedPlugin(context, TARGET_ID, VITE_PACKAGE);
 
     registerCleanup({
         name: 'mastodon-dependencies',
@@ -162,7 +186,9 @@ const setupMastodon = async (context: TargetSetupContext): Promise<void> => {
         },
     });
 
-    const canaryConfig = getCanaryViteConfig(BASE_CONFIG_SPECIFIER);
+    const canaryConfig = getCanaryViteConfig(BASE_CONFIG_SPECIFIER, {
+        exceptionReplay: LIVE_DEBUGGER_EXPECTATIONS.exceptionReplay,
+    });
     await outputFile(canaryConfigPath, `${canaryConfig}\n`);
 };
 

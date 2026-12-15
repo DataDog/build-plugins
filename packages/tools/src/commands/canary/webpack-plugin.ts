@@ -4,15 +4,9 @@
 
 import { outdent } from 'outdent';
 
-import type { PublishedPlugin } from './published-plugin';
-import { LIVE_DEBUGGER_ENV, NAMED_ONLY_ENV, packPublishedPlugin } from './published-plugin';
-import type { TargetSetupContext } from './types';
+import { LIVE_DEBUGGER_ENV, NAMED_ONLY_ENV } from './published-plugin';
 
 export const WEBPACK_PACKAGE = '@datadog/webpack-plugin';
-const WEBPACK_PLUGIN: PublishedPlugin = {
-    name: WEBPACK_PACKAGE,
-    directory: 'packages/published/webpack-plugin',
-};
 
 export type CanaryWebpackConfigOptions = {
     // Names of configurations that the canary doesn't build, such as one that
@@ -125,11 +119,4 @@ export const getCanaryWebpackConfig = (
             };
         };
     `;
-};
-
-export const packWebpackPlugin = (
-    context: TargetSetupContext,
-    targetId: string,
-): Promise<string[]> => {
-    return packPublishedPlugin(context, targetId, WEBPACK_PLUGIN);
 };

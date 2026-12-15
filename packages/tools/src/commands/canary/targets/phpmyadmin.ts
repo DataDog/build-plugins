@@ -3,10 +3,10 @@
 // Copyright 2019-Present Datadog, Inc.
 
 import { existsSync, outputFile, rm } from '@dd/core/helpers/fs';
-import { SYMBOL_TABLE_PATH_ENV } from '@dd/live-debugger-plugin/constants';
 import { ROOT } from '@dd/tools/constants';
 import path from 'path';
 
+import type { LiveDebuggerExpectations } from '../assertions/live-debugger';
 import {
     assertLiveDebuggerBuildOutput,
     assertSymbolsIncludeFileExtension,
@@ -14,7 +14,12 @@ import {
 import { assertSourceMapsShowSources } from '../assertions/source-maps';
 import { getTargetCommandEnvironment } from '../environment';
 import { readFiles, readJsonObject, restoreSnapshots } from '../files';
-import { assertBundleArtifacts, getBuildEnvironment, hasDependency } from '../published-plugin';
+import {
+    assertInstrumentedArtifacts,
+    getLiveDebuggerBuildEnvironment,
+    hasDependency,
+    packPublishedPlugin,
+} from '../published-plugin';
 import { CanaryCommandError, runCheckedCommand } from '../runner';
 import type {
     ArtifactSpec,
@@ -22,9 +27,10 @@ import type {
     CanaryTarget,
     CanaryVariant,
     CommandSpec,
+    InstrumentedVariant,
     TargetSetupContext,
 } from '../types';
-import { getCanaryWebpackConfig, packWebpackPlugin, WEBPACK_PACKAGE } from '../webpack-plugin';
+import { getCanaryWebpackConfig, WEBPACK_PACKAGE } from '../webpack-plugin';
 
 const TARGET_ID = 'phpmyadmin';
 const PHPMYADMIN_PACKAGE_NAME = 'phpmyadmin';
@@ -50,10 +56,16 @@ const STYLESHEET_CONFIG_NAME = 'CSS';
 // `webpack://phpmyadmin/./resources/js/main.ts`, capturing the file's path.
 const FIRST_PARTY_SOURCE = /^webpack:\/\/[^/]*\/\.\/(resources\/js\/[^?]+)/;
 const TYPESCRIPT_FILE_EXTENSION = '.ts';
-// Written next to each variant's output directory: Live Debugger refuses to
-// write its symbols inside the output directory, and the canary doesn't measure
-// them there.
+// Written next to each instrumented variant's output directory: Live Debugger
+// refuses to write its symbols inside the output directory, and the canary
+// doesn't measure them there.
 const SYMBOLS_FILE = 'live-debugger-symbols.json';
+
+// phpMyAdmin builds with `devtool: 'source-map'`.
+const LIVE_DEBUGGER_EXPECTATIONS: LiveDebuggerExpectations = {
+    exceptionReplay: false,
+    sourceMaps: true,
+};
 
 // phpMyAdmin runs its whole build after every install, from a postinstall
 // script. The canary builds on its own, and phpMyAdmin's dependencies work
@@ -69,7 +81,7 @@ const getOutputDirectory = (root: string, variant: CanaryVariant): string => {
     return path.resolve(variantDirectory, OUTPUT_SUBDIRECTORY);
 };
 
-const getSymbolsPath = (root: string, variant: CanaryVariant): string => {
+const getSymbolsPath = (root: string, variant: InstrumentedVariant): string => {
     const variantDirectory = getVariantDirectory(root, variant);
     return path.resolve(variantDirectory, SYMBOLS_FILE);
 };
@@ -83,9 +95,6 @@ const getArtifactSpec = (root: string, variant: CanaryVariant): ArtifactSpec => 
 
 const getBuildCommand = (root: string, variant: CanaryVariant): CommandSpec => {
     const outputDirectory = getOutputDirectory(root, variant);
-    // Only instrumented builds run Live Debugger, so only they write symbols.
-    const symbolsEnvironment =
-        variant === 'control' ? {} : { [SYMBOL_TABLE_PATH_ENV]: getSymbolsPath(root, variant) };
     return {
         command: 'yarn',
         // webpack-cli takes an absolute output path. phpMyAdmin's config sets no
@@ -102,32 +111,31 @@ const getBuildCommand = (root: string, variant: CanaryVariant): CommandSpec => {
             '--output-clean',
         ],
         cwd: root,
-        env: {
-            ...getBuildEnvironment(variant),
-            ...symbolsEnvironment,
-        },
+        env: getLiveDebuggerBuildEnvironment(variant),
         label: `${PHASE_ID} ${variant} build`,
     };
 };
 
 export const createPhpMyAdminPhase = (root: string): CanaryPhase => {
-    // phpMyAdmin builds with `devtool: 'source-map'`, through ts-loader and then
-    // babel-loader, so Live Debugger composes its map with theirs.
-    const assertArtifacts = async (filePaths: string[], variant: CanaryVariant): Promise<void> => {
-        await assertBundleArtifacts(filePaths, variant);
-        await assertSourceMapsShowSources(filePaths, root, FIRST_PARTY_SOURCE);
-        const symbolsPath = getSymbolsPath(root, variant);
-        await assertSymbolsIncludeFileExtension(symbolsPath, variant, TYPESCRIPT_FILE_EXTENSION);
-    };
-
     return {
         id: PHASE_ID,
         buildTool: 'webpack',
         localPackages: [WEBPACK_PACKAGE],
         getArtifactSpec,
         getBuildCommand,
-        assertBuildOutput: assertLiveDebuggerBuildOutput,
-        assertArtifacts,
+        assertBuildOutput: (result, variant) => {
+            assertLiveDebuggerBuildOutput(result, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        // phpMyAdmin builds through ts-loader and then babel-loader, so Live
+        // Debugger composes its map with theirs.
+        assertArtifacts: async (filePaths, variant) => {
+            await assertInstrumentedArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
+            await assertSourceMapsShowSources(filePaths, root, FIRST_PARTY_SOURCE);
+        },
+        getSymbolsPath,
+        assertSymbols: async (symbolsPath) => {
+            await assertSymbolsIncludeFileExtension(symbolsPath, TYPESCRIPT_FILE_EXTENSION);
+        },
     };
 };
 
@@ -186,7 +194,7 @@ const setupPhpMyAdmin = async (context: TargetSetupContext): Promise<void> => {
     const lockfilePath = path.resolve(root, PHPMYADMIN_LOCKFILE);
     const dependencySnapshots = await readFiles([packageJsonPath, lockfilePath]);
     const targetEnvironment = getTargetCommandEnvironment(process.env);
-    const packageSpecifiers = await packWebpackPlugin(context, TARGET_ID);
+    const packageSpecifiers = await packPublishedPlugin(context, TARGET_ID, WEBPACK_PACKAGE);
 
     registerCleanup({
         name: 'phpmyadmin-dependencies',
@@ -223,10 +231,6 @@ const setupPhpMyAdmin = async (context: TargetSetupContext): Promise<void> => {
         typeScriptSourceMaps: true,
     });
     await outputFile(canaryConfigPath, `${canaryConfig}\n`);
-
-    // Symbols left by an earlier run must not pass for this run's.
-    const canaryOutputPath = path.resolve(root, CANARY_OUTPUT_DIRECTORY);
-    await rm(canaryOutputPath);
 };
 
 export const phpMyAdminTarget: CanaryTarget = {

@@ -21,6 +21,7 @@ import {
 import type { CanaryPhase, CanaryTarget, CommandResult, CommandSpec, RunCommand } from './types';
 
 const TEST_ROOT = path.resolve(os.tmpdir(), `build-plugins-canary-runner-${process.pid}`);
+const SYMBOLS_PATH_ENV = 'DD_LIVE_DEBUGGER_SYMBOLS_PATH';
 
 const unknownPublishTimes: GetPublishedAt = async () => undefined;
 
@@ -54,6 +55,7 @@ const createSyntheticPhase = (root: string): CanaryPhase => {
         getBuildCommand: (_targetRoot, variant) => createCommand(root, `build:${variant}`),
         getValidationCommand: (_targetRoot, variant) => createCommand(root, `validate:${variant}`),
         assertBuildOutput: () => undefined,
+        getSymbolsPath: (_targetRoot, variant) => path.resolve(root, `${variant}-symbols.json`),
     };
 };
 
@@ -422,6 +424,49 @@ describe('canary runner', () => {
         expect(steps).toEqual(['install', 'install', 'preflight']);
     });
 
+    test('should tell the target which phases the run builds', async () => {
+        await writeVariantOutputs(TEST_ROOT);
+        const receivedPhaseIds: string[][] = [];
+        const syntheticTarget = createSyntheticTarget(TEST_ROOT, []);
+        const syntheticPhase = createSyntheticPhase(TEST_ROOT);
+        const target: CanaryTarget = {
+            ...syntheticTarget,
+            getPhases: () => [syntheticPhase, { ...syntheticPhase, id: 'unselected' }],
+            install: async ({ phaseIds }) => {
+                receivedPhaseIds.push(phaseIds);
+            },
+            preflight: async ({ phaseIds }) => {
+                receivedPhaseIds.push(phaseIds);
+            },
+            setup: async ({ phaseIds }) => {
+                receivedPhaseIds.push(phaseIds);
+            },
+        };
+        const report = await runCanary({
+            abortSignal: undefined,
+            alert: undefined,
+            buildPluginsRoot: process.cwd(),
+            cleanup: true,
+            getPublishedAt: unknownPublishTimes,
+            install: true,
+            networkRetryDelaysMs: [],
+            phaseSelection: SYNTHETIC_PHASE_ID,
+            reportPath: path.resolve(TEST_ROOT, 'selected-phase-report.json'),
+            root: TEST_ROOT,
+            runCommand: async () => successfulResult(1),
+            runId: 'selected-phase-run',
+            runtime: undefined,
+            target,
+        });
+
+        expect(report.status).toBe('passed');
+        expect(receivedPhaseIds).toEqual([
+            [SYNTHETIC_PHASE_ID],
+            [SYNTHETIC_PHASE_ID],
+            [SYNTHETIC_PHASE_ID],
+        ]);
+    });
+
     test('should report the install stage once every attempt failed', async () => {
         let attempts = 0;
         const target: CanaryTarget = {
@@ -644,6 +689,101 @@ describe('canary runner', () => {
         await expect(promise).rejects.toThrow('No Live Debugger summary.');
         const serialized = await readFile(reportPath);
         expect(serialized).toContain('"stage": "phase:webpack-production:named-only:output"');
+        expect(serialized).toContain('"failureKind": "plugin"');
+    });
+
+    test('should have each instrumented build write fresh symbols, and check them', async () => {
+        await writeVariantOutputs(TEST_ROOT);
+        const syntheticPhase = createSyntheticPhase(TEST_ROOT);
+        const allFunctionsSymbolsPath = syntheticPhase.getSymbolsPath(TEST_ROOT, 'all-functions');
+        const namedOnlySymbolsPath = syntheticPhase.getSymbolsPath(TEST_ROOT, 'named-only');
+        await outputFile(allFunctionsSymbolsPath, 'left by an earlier run');
+        await outputFile(namedOnlySymbolsPath, 'left by an earlier run');
+        const symbolsPaths: Record<string, string | undefined> = {};
+        const runCommand: RunCommand = async (spec) => {
+            const symbolsPath = spec.env?.[SYMBOLS_PATH_ENV];
+            symbolsPaths[spec.label] = symbolsPath;
+            if (symbolsPath) {
+                const isLeftOver = existsSync(symbolsPath);
+                await outputFile(symbolsPath, isLeftOver ? 'left over' : spec.label);
+            }
+            return successfulResult(1);
+        };
+        const checkedSymbols: string[] = [];
+        const phase: CanaryPhase = {
+            ...syntheticPhase,
+            assertSymbols: async (symbolsPath) => {
+                const symbols = await readFile(symbolsPath);
+                checkedSymbols.push(symbols);
+            },
+        };
+        const target: CanaryTarget = {
+            ...createSyntheticTarget(TEST_ROOT, []),
+            getPhases: () => [phase],
+        };
+        const report = await runCanary({
+            abortSignal: undefined,
+            alert: undefined,
+            buildPluginsRoot: process.cwd(),
+            cleanup: true,
+            getPublishedAt: unknownPublishTimes,
+            install: false,
+            networkRetryDelaysMs: [],
+            phaseSelection: 'all',
+            reportPath: path.resolve(TEST_ROOT, 'symbols-report.json'),
+            root: TEST_ROOT,
+            runCommand,
+            runId: 'symbols-run',
+            runtime: undefined,
+            target,
+        });
+
+        expect(report.status).toBe('passed');
+        expect(symbolsPaths).toEqual({
+            'build:control': undefined,
+            'build:all-functions': allFunctionsSymbolsPath,
+            'build:named-only': namedOnlySymbolsPath,
+            'validate:control': undefined,
+            'validate:all-functions': undefined,
+            'validate:named-only': undefined,
+        });
+        expect(checkedSymbols.sort()).toEqual(['build:all-functions', 'build:named-only']);
+    });
+
+    test('should blame Live Debugger when the symbols of an instrumented build fail their check', async () => {
+        await writeVariantOutputs(TEST_ROOT);
+        const phase: CanaryPhase = {
+            ...createSyntheticPhase(TEST_ROOT),
+            assertSymbols: async () => {
+                throw new Error('No symbols.');
+            },
+        };
+        const target: CanaryTarget = {
+            ...createSyntheticTarget(TEST_ROOT, []),
+            getPhases: () => [phase],
+        };
+        const reportPath = path.resolve(TEST_ROOT, 'symbols-failure-report.json');
+        const runId = findRunIdStartingWith(['control', 'named-only']);
+        const promise = runCanary({
+            abortSignal: undefined,
+            alert: undefined,
+            buildPluginsRoot: process.cwd(),
+            cleanup: true,
+            getPublishedAt: unknownPublishTimes,
+            install: false,
+            networkRetryDelaysMs: [],
+            phaseSelection: 'all',
+            reportPath,
+            root: TEST_ROOT,
+            runCommand: async () => successfulResult(1),
+            runId,
+            runtime: undefined,
+            target,
+        });
+
+        await expect(promise).rejects.toThrow('No symbols.');
+        const serialized = await readFile(reportPath);
+        expect(serialized).toContain('"stage": "phase:webpack-production:named-only:artifacts"');
         expect(serialized).toContain('"failureKind": "plugin"');
     });
 

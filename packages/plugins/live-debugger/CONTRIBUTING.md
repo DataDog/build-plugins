@@ -64,7 +64,7 @@ DD_LIVE_DEBUGGER_SYMBOLS_PATH=/tmp/live-debugger-symbols.json yarn build
 
 ## Consumer build canary
 
-Canary targets build real consumer apps (`excalidraw`, `mastodon`, `chatwoot` with Vite, `phpmyadmin` with webpack) across three variants — `control` (disabled), `all-functions` (defaults), and `named-only` (`namedOnly: true`) — to catch bundler regressions and track build time and bundle size. Implementation lives in [`packages/tools/src/commands/canary/`](../../tools/src/commands/canary).
+Canary targets build real consumer projects (`excalidraw`, `mastodon` and `chatwoot` with Vite, `xterm` with esbuild, `phpmyadmin` with webpack) across three variants — `control` (disabled), `all-functions` (defaults), and `named-only` (`namedOnly: true`) — to catch bundler regressions and track build time and bundle size. Implementation lives in [`packages/tools/src/commands/canary/`](../../tools/src/commands/canary).
 
 ```bash
 # List targets and options
@@ -85,6 +85,8 @@ yarn cli canary <target> --root /tmp/canary-target --install --no-cleanup --arti
 ```
 
 Each run writes a JSON report (customizable via `--report` or `--artifacts-dir`) and classifies failures as `plugin` (control passed, instrumented failed), `target` (target setup or control failed), or `registry` (npm mirror holdback on newly published packages, exits `75`).
+
+An instrumented build fails the canary unless it reports instrumentation, writes symbols that list functions, and logs no Live Debugger warning that the canary doesn't expect, such as one about functions left out of the symbols. Its build time includes generating the symbols. `mastodon` builds with [`exceptionReplay`](./README.md#livedebuggerexceptionreplay) enabled, and `excalidraw` and `chatwoot` keep the default, so the canary also checks which exception hook the instrumented functions call.
 
 ## Runtime benchmark
 

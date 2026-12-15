@@ -5,7 +5,11 @@
 import { transform } from 'esbuild';
 import vm from 'vm';
 
-import { getBuildEnvironment, LIVE_DEBUGGER_ENV, NAMED_ONLY_ENV } from './published-plugin';
+import {
+    getLiveDebuggerBuildEnvironment,
+    LIVE_DEBUGGER_ENV,
+    NAMED_ONLY_ENV,
+} from './published-plugin';
 import type { CanaryVariant } from './types';
 import type { CanaryWebpackConfigOptions } from './webpack-plugin';
 import { getCanaryWebpackConfig, WEBPACK_PACKAGE } from './webpack-plugin';
@@ -230,7 +234,7 @@ describe('Webpack plugin canary helpers', () => {
     test.each(variantCases)(
         'should set Live Debugger options for the $variant build',
         async ({ variant, expected }) => {
-            const buildEnvironment = getBuildEnvironment(variant);
+            const buildEnvironment = getLiveDebuggerBuildEnvironment(variant);
             const environment = {
                 [LIVE_DEBUGGER_ENV]: buildEnvironment[LIVE_DEBUGGER_ENV],
                 [NAMED_ONLY_ENV]: buildEnvironment[NAMED_ONLY_ENV],

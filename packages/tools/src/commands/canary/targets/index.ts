@@ -9,6 +9,7 @@ import { excalidrawTarget } from './excalidraw';
 import { mastodonTarget } from './mastodon';
 import { phpMyAdminTarget } from './phpmyadmin';
 import { webUiTarget } from './web-ui';
+import { xtermTarget } from './xterm';
 
 const targets = new Map<string, CanaryTarget>([
     [chatwootTarget.id, chatwootTarget],
@@ -16,6 +17,7 @@ const targets = new Map<string, CanaryTarget>([
     [mastodonTarget.id, mastodonTarget],
     [phpMyAdminTarget.id, phpMyAdminTarget],
     [webUiTarget.id, webUiTarget],
+    [xtermTarget.id, xtermTarget],
 ]);
 
 export const getCanaryTarget = (name: string): CanaryTarget | undefined => {

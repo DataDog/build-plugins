@@ -3,11 +3,9 @@
 // Copyright 2019-Present Datadog, Inc.
 
 import {
-    getBuildEnvironment,
+    getLiveDebuggerBuildEnvironment,
     getPeerDependencySpecifiers,
     hasDependency,
-    LIVE_DEBUGGER_ENV,
-    NAMED_ONLY_ENV,
 } from './published-plugin';
 
 describe('Published plugin canary helpers', () => {
@@ -17,13 +15,11 @@ describe('Published plugin canary helpers', () => {
                 '@babel/parser': '^7.24.5',
                 '@babel/traverse': '^7.24.5',
                 '@babel/types': '^7.24.5',
-                webpack: '>= 5.x < 6.x',
+                esbuild: '>=0.x',
             },
         };
 
-        const specifiers = getPeerDependencySpecifiers(packageJson, '@datadog/webpack-plugin');
-
-        expect(specifiers).toEqual([
+        expect(getPeerDependencySpecifiers(packageJson, '@datadog/esbuild-plugin')).toEqual([
             '@babel/parser@^7.24.5',
             '@babel/traverse@^7.24.5',
             '@babel/types@^7.24.5',
@@ -61,27 +57,26 @@ describe('Published plugin canary helpers', () => {
     ];
 
     test.each(dependencyCases)('should $description', ({ packageJson, expected }) => {
-        const found = hasDependency(packageJson, '@datadog/vite-plugin');
-
-        expect(found).toBe(expected);
+        expect(hasDependency(packageJson, '@datadog/vite-plugin')).toBe(expected);
     });
 
-    const getChangedVariables = (
-        from: Record<string, string | undefined>,
-        to: Record<string, string | undefined>,
-    ): string[] => {
-        return Object.keys(to).filter((name) => to[name] !== from[name]);
-    };
+    test('should switch only Live Debugger settings between variants', () => {
+        const control = getLiveDebuggerBuildEnvironment('control');
+        const allFunctions = getLiveDebuggerBuildEnvironment('all-functions');
+        const namedOnly = getLiveDebuggerBuildEnvironment('named-only');
 
-    test('should change one Live Debugger setting between each pair of variants', () => {
-        const control = getBuildEnvironment('control');
-        const allFunctions = getBuildEnvironment('all-functions');
-        const namedOnly = getBuildEnvironment('named-only');
-
-        const enabled = getChangedVariables(control, allFunctions);
-        const namedOnlyEnabled = getChangedVariables(allFunctions, namedOnly);
-
-        expect(enabled).toEqual([LIVE_DEBUGGER_ENV]);
-        expect(namedOnlyEnabled).toEqual([NAMED_ONLY_ENV]);
+        expect(control).toEqual({
+            ...allFunctions,
+            BUILD_PLUGIN_LIVE_DEBUGGER: 'false',
+        });
+        expect(namedOnly).toEqual({
+            ...allFunctions,
+            BUILD_PLUGIN_LIVE_DEBUGGER_NAMED_ONLY: 'true',
+        });
+        expect(allFunctions).toMatchObject({
+            BUILD_PLUGIN_LIVE_DEBUGGER: 'true',
+            BUILD_PLUGIN_LIVE_DEBUGGER_NAMED_ONLY: 'false',
+            BUILD_PLUGINS_ENV: 'development',
+        });
     });
 });

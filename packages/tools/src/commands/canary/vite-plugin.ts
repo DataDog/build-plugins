@@ -5,41 +5,45 @@
 import { DEFAULT_FILE_EXTENSIONS } from '@dd/live-debugger-plugin/constants';
 import { outdent } from 'outdent';
 
-import type { PublishedPlugin } from './published-plugin';
-import { LIVE_DEBUGGER_ENV, NAMED_ONLY_ENV, packPublishedPlugin } from './published-plugin';
-import type { TargetSetupContext } from './types';
+import { LIVE_DEBUGGER_ENV, NAMED_ONLY_ENV } from './published-plugin';
 
 export const VITE_PACKAGE = '@datadog/vite-plugin';
-const VITE_PLUGIN: PublishedPlugin = {
-    name: VITE_PACKAGE,
-    directory: 'packages/published/vite-plugin',
-};
 
 export type CanaryViteConfigOptions = {
     // Extensions Live Debugger instruments besides its defaults, such as `.vue`.
     additionalFileExtensions?: readonly string[];
+    // Whether instrumented functions report exceptions to Exception Replay. Off by
+    // default, as in Live Debugger.
+    exceptionReplay?: boolean;
 };
 
 // Indentation of the Live Debugger options in the generated config.
 const LIVE_DEBUGGER_OPTION_INDENT = ' '.repeat(20);
 
-const getFileExtensionsOption = (additionalFileExtensions: readonly string[]): string => {
-    if (additionalFileExtensions.length === 0) {
-        return '';
+// The Live Debugger options that a target sets besides its defaults.
+const getAdditionalOptions = ({
+    additionalFileExtensions = [],
+    exceptionReplay = false,
+}: CanaryViteConfigOptions): string => {
+    const options: string[] = [];
+    if (additionalFileExtensions.length > 0) {
+        const fileExtensions = [...DEFAULT_FILE_EXTENSIONS, ...additionalFileExtensions];
+        const list = fileExtensions.map((extension) => `'${extension}'`).join(', ');
+        options.push(`fileExtensions: [${list}],`);
     }
-
-    const fileExtensions = [...DEFAULT_FILE_EXTENSIONS, ...additionalFileExtensions];
-    const list = fileExtensions.map((extension) => `'${extension}'`).join(', ');
-    return `\n${LIVE_DEBUGGER_OPTION_INDENT}fileExtensions: [${list}],`;
+    if (exceptionReplay) {
+        options.push('exceptionReplay: true,');
+    }
+    return options.map((option) => `\n${LIVE_DEBUGGER_OPTION_INDENT}${option}`).join('');
 };
 
 // Wraps a target's own Vite config and adds the Datadog plugin, so the target's
 // config file stays untouched.
 export const getCanaryViteConfig = (
     baseConfigSpecifier: string,
-    { additionalFileExtensions = [] }: CanaryViteConfigOptions = {},
+    options: CanaryViteConfigOptions = {},
 ): string => {
-    const fileExtensionsOption = getFileExtensionsOption(additionalFileExtensions);
+    const additionalOptions = getAdditionalOptions(options);
     return outdent`
         import { datadogVitePlugin } from '${VITE_PACKAGE}';
         import { defineConfig, mergeConfig } from 'vite';
@@ -54,18 +58,11 @@ export const getCanaryViteConfig = (
                         logLevel: 'info',
                         liveDebugger: {
                             enable: process.env.${LIVE_DEBUGGER_ENV} === 'true',
-                            namedOnly: process.env.${NAMED_ONLY_ENV} === 'true',${fileExtensionsOption}
+                            namedOnly: process.env.${NAMED_ONLY_ENV} === 'true',${additionalOptions}
                         },
                     }),
                 ],
             });
         });
     `;
-};
-
-export const packVitePlugin = (
-    context: TargetSetupContext,
-    targetId: string,
-): Promise<string[]> => {
-    return packPublishedPlugin(context, targetId, VITE_PLUGIN);
 };
