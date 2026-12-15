@@ -20,6 +20,8 @@ export interface TriggerConfig {
     triggers: Trigger[];
     /** Passed as the function's only argument on every triggered run. */
     args?: { [key: string]: JsonValue };
+    /** The workflow's handle, which triggers that start from a mention find it by. */
+    handle?: string;
 }
 
 export interface BackendFunction {

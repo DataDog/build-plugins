@@ -77,6 +77,11 @@ describe('Backend Functions - extractTriggerConfigs', () => {
             },
         },
         {
+            description: 'pass through the handle',
+            code: withConfig(`{ triggers: [{ monitorTrigger: {} }], handle: 'on-alert.v2' }`),
+            expected: { syncData: { triggers: [{ monitorTrigger: {} }], handle: 'on-alert.v2' } },
+        },
+        {
             description: 'ignore a withTriggers that is not imported from the triggers module',
             code: `import { withTriggers } from './local';
                 export const syncData = withTriggers(async () => {}, ${HOURLY});`,
@@ -163,6 +168,16 @@ describe('Backend Functions - extractTriggerConfigs', () => {
                 `{ triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }], args: [1] }`,
             ),
             expected: 'args must be an object.',
+        },
+        {
+            description: 'a handle with a space',
+            code: withConfig(`{ triggers: [{ monitorTrigger: {} }], handle: 'on alert' }`),
+            expected: 'handle can only use letters, digits and . + - _ # & !',
+        },
+        {
+            description: 'a handle that is not a string',
+            code: withConfig(`{ triggers: [{ monitorTrigger: {} }], handle: 1 }`),
+            expected: 'handle can only use letters, digits and . + - _ # & !',
         },
         {
             description: 'an unknown config field',

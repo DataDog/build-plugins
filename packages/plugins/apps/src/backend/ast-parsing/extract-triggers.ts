@@ -12,7 +12,9 @@ import { parentsOf } from './walk-ast';
 
 export const TRIGGERS_MODULE = '@datadog/apps-backend/triggers';
 export const WITH_TRIGGERS = 'withTriggers';
-const CONFIG_KEYS = new Set(['triggers', 'args']);
+const CONFIG_KEYS = new Set(['triggers', 'args', 'handle']);
+// Workflow Automation's rule for workflow handles.
+const HANDLE_PATTERN = /^[\p{L}\p{N}.+\-_#&!]+$/u;
 
 type JsonObject = { [key: string]: JsonValue };
 
@@ -94,7 +96,7 @@ export function validateTriggerConfig(config: JsonValue, where: string): Trigger
         throw new Error(`${where}: must be an object literal.`);
     }
     rejectUnknownKeys(config, CONFIG_KEYS, where);
-    const { triggers, args } = config;
+    const { triggers, args, handle } = config;
     if (!Array.isArray(triggers) || triggers.length === 0) {
         throw new Error(`${where}: triggers must be a non-empty array.`);
     }
@@ -129,7 +131,14 @@ export function validateTriggerConfig(config: JsonValue, where: string): Trigger
             throw new Error(`${where}: args can't contain {{ or \${.`);
         }
     }
-    return { triggers: checked, ...(args === undefined ? {} : { args }) };
+    if (handle !== undefined && (typeof handle !== 'string' || !HANDLE_PATTERN.test(handle))) {
+        throw new Error(`${where}: handle can only use letters, digits and . + - _ # & !`);
+    }
+    return {
+        triggers: checked,
+        ...(args === undefined ? {} : { args }),
+        ...(handle === undefined ? {} : { handle }),
+    };
 }
 
 /**
