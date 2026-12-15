@@ -46,6 +46,7 @@ import type {
     RuntimeOptions,
     RuntimePhaseReport,
     RuntimeSpec,
+    TargetSetupContext,
     VariantMeasurement,
     VariantReport,
 } from './types';
@@ -743,25 +744,10 @@ export const runCanary = async ({
     const registerCleanup = (step: Cleanup): void => {
         cleanups.push(step);
     };
-    const setupContext = {
-        buildPluginsRoot,
-        registerCleanup,
-        root,
-        runCommand,
-    };
     let primaryError: Error | undefined;
     let stage = 'preflight';
 
     try {
-        if (install) {
-            stage = 'install';
-            await withRetries(() => target.install(setupContext), networkRetryDelaysMs);
-        }
-        stage = 'preflight';
-        await target.preflight(setupContext);
-        stage = 'setup';
-        await target.setup(setupContext);
-
         const allPhases = target.getPhases(root);
         const selectedPhases =
             phaseSelection === 'all'
@@ -772,6 +758,24 @@ export const runCanary = async ({
                 `Target ${target.id} does not define phase "${phaseSelection}".`,
             );
         }
+
+        const phaseIds = selectedPhases.map((phase) => phase.id);
+        const setupContext: TargetSetupContext = {
+            buildPluginsRoot,
+            phaseIds,
+            registerCleanup,
+            root,
+            runCommand,
+        };
+        if (install) {
+            stage = 'install';
+            await withRetries(() => target.install(setupContext), networkRetryDelaysMs);
+        }
+        stage = 'preflight';
+        await target.preflight(setupContext);
+        stage = 'setup';
+        await target.setup(setupContext);
+
         if (runtime) {
             stage = 'runtime';
             const runtimePhases = selectedPhases.filter((phase) => phase.runtime);
