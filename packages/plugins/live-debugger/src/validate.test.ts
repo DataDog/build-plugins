@@ -45,6 +45,7 @@ describe('validateOptions', () => {
                     functionTypes: undefined,
                     namedOnly: false,
                     minFunctionSize: 0,
+                    exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -64,6 +65,7 @@ describe('validateOptions', () => {
                     functionTypes: undefined,
                     namedOnly: false,
                     minFunctionSize: 0,
+                    exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -83,6 +85,7 @@ describe('validateOptions', () => {
                     functionTypes: undefined,
                     namedOnly: false,
                     minFunctionSize: 0,
+                    exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -296,6 +299,31 @@ describe('validateOptions', () => {
                 description: 'accept minFunctionSize as a positive integer',
                 input: makeConfig({ minFunctionSize: 20 }),
                 expected: expect.objectContaining({ minFunctionSize: 20 }),
+            },
+            {
+                description: 'accept exportedOnly as false',
+                input: makeConfig({ exportedOnly: false }),
+                expected: expect.objectContaining({ exportedOnlyDepth: undefined }),
+            },
+            {
+                description: 'accept exportedOnly as true (depth 0)',
+                input: makeConfig({ exportedOnly: true }),
+                expected: expect.objectContaining({ exportedOnlyDepth: 0 }),
+            },
+            {
+                description: 'accept exportedOnly as empty object (defaults to depth 0)',
+                input: makeConfig({ exportedOnly: {} }),
+                expected: expect.objectContaining({ exportedOnlyDepth: 0 }),
+            },
+            {
+                description: 'accept exportedOnly with depth 0',
+                input: makeConfig({ exportedOnly: { depth: 0 } }),
+                expected: expect.objectContaining({ exportedOnlyDepth: 0 }),
+            },
+            {
+                description: 'accept exportedOnly with a positive integer depth',
+                input: makeConfig({ exportedOnly: { depth: 2 } }),
+                expected: expect.objectContaining({ exportedOnlyDepth: 2 }),
             },
             {
                 description: 'accept exceptionReplay as true',
@@ -521,6 +549,81 @@ describe('validateOptions', () => {
             );
             expect(mockError).toHaveBeenCalledWith(
                 expect.stringMatching(/minFunctionSize.*must be a non-negative integer/),
+            );
+        });
+    });
+
+    describe('invalid exportedOnly', () => {
+        const typeCases = [
+            {
+                description: 'reject exportedOnly when a number',
+                input: makeInvalidConfig({ exportedOnly: 1 }),
+            },
+            {
+                description: 'reject exportedOnly when a string',
+                input: makeInvalidConfig({ exportedOnly: 'true' }),
+            },
+            {
+                description: 'reject exportedOnly when null',
+                input: makeInvalidConfig({ exportedOnly: null }),
+            },
+            {
+                description: 'reject exportedOnly when an array',
+                input: makeInvalidConfig({ exportedOnly: [] }),
+            },
+            {
+                description: 'reject exportedOnly when a non-plain object',
+                input: makeInvalidConfig({ exportedOnly: new Date() }),
+            },
+        ];
+
+        test.each(typeCases)('should $description', ({ input }) => {
+            expect(() => validateOptions(input, mockLogger)).toThrow(
+                `Invalid configuration for ${PLUGIN_NAME}.`,
+            );
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/exportedOnly.*must be a boolean or an object/),
+            );
+        });
+
+        const depthCases = [
+            {
+                description: 'reject exportedOnly.depth when negative',
+                input: makeInvalidConfig({ exportedOnly: { depth: -1 } }),
+            },
+            {
+                description: 'reject exportedOnly.depth when fractional',
+                input: makeInvalidConfig({ exportedOnly: { depth: 1.5 } }),
+            },
+            {
+                description: 'reject exportedOnly.depth when NaN',
+                input: makeInvalidConfig({ exportedOnly: { depth: Number.NaN } }),
+            },
+            {
+                description: 'reject exportedOnly.depth when Infinity',
+                input: makeInvalidConfig({ exportedOnly: { depth: Number.POSITIVE_INFINITY } }),
+            },
+            {
+                description: 'reject exportedOnly.depth when not a number',
+                input: makeInvalidConfig({ exportedOnly: { depth: '1' } }),
+            },
+        ];
+
+        test.each(depthCases)('should $description', ({ input }) => {
+            expect(() => validateOptions(input, mockLogger)).toThrow(
+                `Invalid configuration for ${PLUGIN_NAME}.`,
+            );
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/exportedOnly\.depth.*must be a non-negative integer/),
+            );
+        });
+
+        it('should reject exportedOnly with unknown option keys', () => {
+            expect(() =>
+                validateOptions(makeInvalidConfig({ exportedOnly: { maxDepth: 2 } }), mockLogger),
+            ).toThrow(`Invalid configuration for ${PLUGIN_NAME}.`);
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/exportedOnly.*unknown option\(s\): maxDepth/),
             );
         });
     });

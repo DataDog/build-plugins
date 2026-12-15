@@ -15,6 +15,7 @@ import type { DecoratorSyntax, FunctionKind } from '../types';
 
 import type { BabelPath, BabelTypesModule } from './babel-path.types';
 import { resolveCjsDefaultExport } from './cjs-interop';
+import { HAS_EXPORT_SYNTAX, collectExportedReachableFunctions } from './exportedReachability';
 import { getFunctionIdPath, stripQuery } from './functionIdPath';
 import { createFunctionIdGenerator, createFunctionIdHasher, getFunctionName } from './functionId';
 import type { ReadableFunctionIds } from './functionId';
@@ -162,6 +163,7 @@ function isMissingPeerDepError(error: unknown): error is NodeModuleError {
 }
 
 export const HAS_FUNCTION_SYNTAX = /\bfunction\b|=>|\bclass\b|\)\s*\{/;
+export { HAS_EXPORT_SYNTAX };
 
 interface ReturnInfo {
     start: number;
@@ -229,6 +231,9 @@ export interface TransformOptions {
     namedOnly: boolean;
     // Minimum own AST node count of a function body to instrument; 0 disables skipping.
     minFunctionSize?: number;
+    // When set, only instrument exported functions (0) and same-file functions reachable
+    // within `exportedOnlyDepth` call/reference/nesting hops. Undefined disables filtering.
+    exportedOnlyDepth?: number;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
     // Whether the bundler is known to make `this` at the top level of an ES module `undefined`.
@@ -303,6 +308,7 @@ export function transformCode(options: TransformOptions): TransformResult {
         functionTypes,
         namedOnly,
         minFunctionSize = 0,
+        exportedOnlyDepth,
         decorators,
         exceptionReplay,
         hasUndefinedTopLevelThis,
@@ -318,7 +324,9 @@ export function transformCode(options: TransformOptions): TransformResult {
     let totalFunctions = 0;
 
     const hasUnsupportedImports = instrument && containsUnsupportedImports(code);
-    const shouldInstrument = instrument && !hasUnsupportedImports;
+    const hasNoExportsForExportedOnly =
+        instrument && exportedOnlyDepth !== undefined && !HAS_EXPORT_SYNTAX.test(code);
+    const shouldInstrument = instrument && !hasUnsupportedImports && !hasNoExportsForExportedOnly;
     const skippedFileCount = hasUnsupportedImports ? 1 : 0;
 
     if ((!shouldInstrument && !collectSymbols) || !HAS_FUNCTION_SYNTAX.test(code)) {
@@ -344,7 +352,7 @@ export function transformCode(options: TransformOptions): TransformResult {
             sourceFilename: filePath,
         });
     } catch (error) {
-        if (hasUnsupportedImports) {
+        if (hasUnsupportedImports || hasNoExportsForExportedOnly) {
             return {
                 code,
                 readableIds: {},
@@ -359,6 +367,26 @@ export function transformCode(options: TransformOptions): TransformResult {
         }
         throw error;
     }
+
+    const exportedReachableFunctions =
+        shouldInstrument && exportedOnlyDepth !== undefined
+            ? collectExportedReachableFunctions(ast, exportedOnlyDepth, traverse, babelTypes)
+            : undefined;
+    if (exportedReachableFunctions && exportedReachableFunctions.size === 0 && !collectSymbols) {
+        return {
+            code,
+            readableIds: {},
+            uninstrumentedFunctions: [],
+            failedCount,
+            instrumentedCount,
+            skippedByCommentCount,
+            skippedFileCount,
+            skippedUnsupportedCount,
+            totalFunctions,
+        };
+    }
+    const shouldInstrumentFunctions =
+        shouldInstrument && (!exportedReachableFunctions || exportedReachableFunctions.size > 0);
 
     // Babel parses a file as a module when it has module syntax, such as `import` or `export`.
     // Other files keep `this`: they may be CommonJS, which a later plugin can still convert.
@@ -380,7 +408,7 @@ export function transformCode(options: TransformOptions): TransformResult {
     // assigning their bindings. Only collected in files that may contain them.
     const parameterAliasOffsets: number[] = [];
     const parameterAliasVisitor =
-        shouldInstrument && mayContainParameterAliases(code)
+        shouldInstrumentFunctions && mayContainParameterAliases(code)
             ? {
                   Identifier(path: BabelPath<BabelTypes.Identifier>) {
                       if (isParameterAlias(path.node.name)) {
@@ -433,7 +461,7 @@ export function transformCode(options: TransformOptions): TransformResult {
                     });
                 };
 
-                if (!shouldInstrument) {
+                if (!shouldInstrumentFunctions) {
                     recordUninstrumented();
                     return;
                 }
@@ -486,6 +514,12 @@ export function transformCode(options: TransformOptions): TransformResult {
                     minFunctionSize > 0 &&
                     isFunctionSmallerThan(path.node, minFunctionSize, babelTypes)
                 ) {
+                    skippedUnsupportedCount++;
+                    recordUninstrumented();
+                    return;
+                }
+
+                if (exportedReachableFunctions && !exportedReachableFunctions.has(path.node)) {
                     skippedUnsupportedCount++;
                     recordUninstrumented();
                     return;

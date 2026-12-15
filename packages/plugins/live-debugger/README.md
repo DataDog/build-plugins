@@ -29,6 +29,7 @@ Automatically instrument JavaScript functions at build time to enable Live Debug
     -   [liveDebugger.functionTypes](#livedebuggerfunctiontypes)
     -   [liveDebugger.namedOnly](#livedebuggernamedonly)
     -   [liveDebugger.minFunctionSize](#livedebuggerminfunctionsize)
+    -   [liveDebugger.exportedOnly](#livedebuggerexportedonly)
     -   [liveDebugger.decorators](#livedebuggerdecorators)
     -   [liveDebugger.exceptionReplay](#livedebuggerexceptionreplay)
 -   [Symbol upload](#symbol-upload)
@@ -97,6 +98,7 @@ liveDebugger?: {
     functionTypes?: FunctionKind[];
     namedOnly?: boolean;
     minFunctionSize?: number;
+    exportedOnly?: boolean | { depth?: number };
     decorators?: 'legacy' | 'modern';
     exceptionReplay?: boolean;
 }
@@ -327,6 +329,37 @@ liveDebugger: {
 }
 ```
 
+### liveDebugger.exportedOnly
+
+> default: `false` (instrument all functions)
+
+Restricts instrumentation in each module to exported functions, optionally following intra-module calls and nested functions up to `depth` hops deep:
+
+- `false` (default) — instrument all functions.
+- `true` (or `{ depth: 0 }`) — instrument **only** exported functions in every module, without traversing deeper into private helpers or nested callbacks. Cross-module calls remain instrumented at module boundaries because imported callees are exported by their own modules.
+- `{ depth: N }` — instrument exported functions plus same-file functions reachable within `N` static call/reference, JSX component, or lexical-nesting hops (including `this.helper()` / `this.#helper()` and `super.helper()` calls on classes and object literals). Each inline callback (such as `useEffect(() => load())` or `items.map((x) => format(x))`) counts as a hop. Frameworks that compile components into a single wrapper function (such as Vue `<script setup>` or Svelte) place component helpers inside that wrapper, so `exportedOnly: { depth: 1 }` or higher is recommended there.
+
+Recognizes ESM exports (`export function`, `export default`, `export const`, `export { ... }`), CommonJS (`module.exports`, `exports.*`, `Object.assign(exports, ...)`), TypeScript `export =` and `export namespace`, public/protected methods of exported classes (and `export const s = new Service()` singletons; inherited methods on a non-exported base class are reached via `this`/`super` at `depth >= 1`), exported object literals, and higher-order function wrappers (e.g., `export const Card = React.memo(function Card() {})`, `forwardRef(...)`, `debounce(...)`, `connect(mapState)(Comp)`). Calls to `.bind(...)` are treated as the built-in `Function.prototype.bind`: the bound function and any pre-filled arguments count as reachable, and the `this` argument does not. A custom object method named `bind` does not unwrap its argument. Dynamic patterns such as IIFE-returned closures, down-leveled ES5 class IIFEs, `Object.defineProperty(exports, ...)`, prototype assignments (`Foo.prototype.bar = ...`), and calls inside class field initializers (`cache = buildCache()`) are not unwrapped.
+
+Composes orthogonally with [`namedOnly`](#livedebuggernamedonly) and [`minFunctionSize`](#livedebuggerminfunctionsize) — for example, `exportedOnly: { depth: 1 }` with `namedOnly: true` instruments exported functions and the named same-file helpers they call directly while skipping anonymous inline callbacks like `.map((x) => x.id)` (use `depth: 2` to also reach named helpers invoked inside those inline callbacks). Skipped functions are omitted from [Exception Replay](#livedebuggerexceptionreplay) frames and uploaded [symbols](#symbol-upload).
+
+**Example — instrument only exported functions:**
+
+```ts
+liveDebugger: {
+    exportedOnly: true,
+}
+```
+
+**Example — instrument exported functions plus named same-file helpers 1 hop deep:**
+
+```ts
+liveDebugger: {
+    exportedOnly: { depth: 1 },
+    namedOnly: true,
+}
+```
+
 ### liveDebugger.decorators
 
 > default: `'legacy'`
@@ -397,7 +430,7 @@ Check the size limits your build enforces before enabling Live Debugger, especia
 - **Service-worker precache limits**, such as `maximumFileSizeToCacheInBytes` in `vite-plugin-pwa` or Workbox. Depending on the tool, a file over the limit either fails the build or is left out of the precache, so it is no longer available offline.
 - **Bundle budgets and size checks**, such as Angular CLI `budgets` with an error threshold, webpack's `performance.hints: 'error'`, or CI tools like `size-limit`.
 
-If a chunk no longer fits, raise the limit, or instrument less of your code with [`include`](#livedebuggerinclude), [`exclude`](#livedebuggerexclude), [`namedOnly`](#livedebuggernamedonly), [`functionTypes`](#livedebuggerfunctiontypes), or [`minFunctionSize`](#livedebuggerminfunctionsize).
+If a chunk no longer fits, raise the limit, or instrument less of your code with [`include`](#livedebuggerinclude), [`exclude`](#livedebuggerexclude), [`namedOnly`](#livedebuggernamedonly), [`functionTypes`](#livedebuggerfunctiontypes), [`minFunctionSize`](#livedebuggerminfunctionsize), or [`exportedOnly`](#livedebuggerexportedonly).
 
 [`exceptionReplay`](#livedebuggerexceptionreplay) adds to this growth, because the catch block of every instrumented function repeats the function's ID and arguments. Most of it compresses away.
 
