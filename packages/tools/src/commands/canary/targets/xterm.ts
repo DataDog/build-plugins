@@ -6,6 +6,7 @@ import { existsSync, outputFile, readFile, rm } from '@dd/core/helpers/fs';
 import { ROOT } from '@dd/tools/constants';
 import path from 'path';
 
+import type { LiveDebuggerExpectations } from '../assertions/live-debugger';
 import { assertLiveDebuggerBuildOutput } from '../assertions/live-debugger';
 import { getTargetCommandEnvironment } from '../environment';
 import {
@@ -28,6 +29,7 @@ import type {
     CanaryTarget,
     CanaryVariant,
     CommandSpec,
+    InstrumentedVariant,
     TargetSetupContext,
 } from '../types';
 
@@ -52,6 +54,13 @@ const JAVASCRIPT_PATTERNS = ['**/*.js', '**/*.mjs'];
 const PHASE_ID = 'package';
 const NPM_FLAGS = ['--no-audit', '--no-fund'];
 
+// xterm.js's package builds emit source maps. Exception Replay stays off, as in
+// Live Debugger's default.
+const LIVE_DEBUGGER_EXPECTATIONS: LiveDebuggerExpectations = {
+    exceptionReplay: false,
+    sourceMaps: true,
+};
+
 const getOutputRoot = (root: string, variant: CanaryVariant): string => {
     return path.resolve(root, CANARY_OUTPUT_DIRECTORY, PHASE_ID, variant);
 };
@@ -62,6 +71,12 @@ const getArtifactSpec = (root: string, variant: CanaryVariant): ArtifactSpec => 
         roots: [outputRoot],
         patterns: JAVASCRIPT_PATTERNS,
     };
+};
+
+// Next to the variant's output root. Every build of a variant writes its symbols
+// to this path, so it holds the last build's.
+const getSymbolsPath = (root: string, variant: InstrumentedVariant): string => {
+    return path.resolve(root, CANARY_OUTPUT_DIRECTORY, PHASE_ID, `${variant}-symbols.json`);
 };
 
 // xterm.js's production esbuild build: the minified ES module bundles of
@@ -88,8 +103,13 @@ export const createXtermPhase = (): CanaryPhase => {
         localPackages: [ESBUILD_PACKAGE],
         getArtifactSpec,
         getBuildCommand,
-        assertBuildOutput: assertLiveDebuggerBuildOutput,
-        assertArtifacts: assertInstrumentedArtifacts,
+        assertBuildOutput: (result, variant) => {
+            assertLiveDebuggerBuildOutput(result, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        assertArtifacts: async (filePaths, variant) => {
+            await assertInstrumentedArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        getSymbolsPath,
     };
 };
 

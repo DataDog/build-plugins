@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 
 import { assertJavaScriptSyntax } from './assertions/javascript';
+import type { LiveDebuggerExpectations } from './assertions/live-debugger';
 import { assertLiveDebuggerArtifacts } from './assertions/live-debugger';
 import { getTargetCommandEnvironment } from './environment';
 import type { JsonObject } from './files';
@@ -69,9 +70,10 @@ export const getLiveDebuggerBuildEnvironment = (
 export const assertInstrumentedArtifacts = async (
     filePaths: string[],
     variant: CanaryVariant,
+    expectations: LiveDebuggerExpectations,
 ): Promise<void> => {
     await assertJavaScriptSyntax(filePaths);
-    await assertLiveDebuggerArtifacts(filePaths, variant);
+    await assertLiveDebuggerArtifacts(filePaths, variant, expectations);
 };
 
 // Packs one of the local published plugins, such as @datadog/vite-plugin, and

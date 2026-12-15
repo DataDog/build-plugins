@@ -6,6 +6,7 @@ import { existsSync, outputFile, readFile, rm } from '@dd/core/helpers/fs';
 import { ROOT } from '@dd/tools/constants';
 import path from 'path';
 
+import type { LiveDebuggerExpectations } from '../assertions/live-debugger';
 import { assertLiveDebuggerBuildOutput } from '../assertions/live-debugger';
 import { getTargetCommandEnvironment } from '../environment';
 import { readFiles, readJsonObject, restoreSnapshots } from '../files';
@@ -23,6 +24,7 @@ import type {
     CanaryTarget,
     CanaryVariant,
     CommandSpec,
+    InstrumentedVariant,
     RuntimeSpec,
     TargetSetupContext,
 } from '../types';
@@ -42,6 +44,12 @@ const CANARY_CONFIG = 'vite.config.live-debugger-canary.mjs';
 const CANARY_OUTPUT_DIRECTORY = 'build/live-debugger-canary';
 const JAVASCRIPT_PATTERNS = ['**/*.js'];
 const PHASE_ID = 'app';
+
+// Excalidraw's Vite config emits source maps.
+const LIVE_DEBUGGER_EXPECTATIONS: LiveDebuggerExpectations = {
+    exceptionReplay: false,
+    sourceMaps: true,
+};
 
 // Live Debugger instrumentation pushes the main chunk past the app's service-worker
 // precache limit, which vite-plugin-pwa reports as a build error. Downgrading it to a
@@ -73,6 +81,17 @@ const getOutputDirectory = (variant: CanaryVariant): string => {
 const getOutputRoot = (root: string, variant: CanaryVariant): string => {
     const outputDirectory = getOutputDirectory(variant);
     return path.resolve(root, APP_DIRECTORY, outputDirectory);
+};
+
+// Next to the variant's output directory.
+const getSymbolsPath = (root: string, variant: InstrumentedVariant): string => {
+    return path.resolve(
+        root,
+        APP_DIRECTORY,
+        CANARY_OUTPUT_DIRECTORY,
+        PHASE_ID,
+        `${variant}-symbols.json`,
+    );
 };
 
 const getArtifactSpec = (root: string, variant: CanaryVariant): ArtifactSpec => {
@@ -125,8 +144,13 @@ export const createExcalidrawPhase = (): CanaryPhase => {
         localPackages: [VITE_PACKAGE],
         getArtifactSpec,
         getBuildCommand,
-        assertBuildOutput: assertLiveDebuggerBuildOutput,
-        assertArtifacts: assertInstrumentedArtifacts,
+        assertBuildOutput: (result, variant) => {
+            assertLiveDebuggerBuildOutput(result, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        assertArtifacts: async (filePaths, variant) => {
+            await assertInstrumentedArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        getSymbolsPath,
         runtime: RUNTIME_SPEC,
     };
 };
@@ -228,7 +252,9 @@ const setupExcalidraw = async (context: TargetSetupContext): Promise<void> => {
     });
 
     const patchedConfig = allowOversizedPrecacheAssets(appConfig);
-    const canaryConfig = getCanaryViteConfig(BASE_CONFIG_SPECIFIER);
+    const canaryConfig = getCanaryViteConfig(BASE_CONFIG_SPECIFIER, {
+        exceptionReplay: LIVE_DEBUGGER_EXPECTATIONS.exceptionReplay,
+    });
     await outputFile(appConfigPath, patchedConfig);
     await outputFile(canaryConfigPath, `${canaryConfig}\n`);
 };
