@@ -13,6 +13,12 @@ import {
 } from '../assertions/live-debugger';
 import { getTargetCommandEnvironment } from '../environment';
 import { readFiles, readJsonObject, restoreSnapshots } from '../files';
+import {
+    assertInstrumentedArtifacts,
+    getLiveDebuggerBuildEnvironment,
+    hasDependency,
+    packPublishedPlugin,
+} from '../published-plugin';
 import { CanaryCommandError, runCheckedCommand } from '../runner';
 import type {
     ArtifactSpec,
@@ -23,14 +29,7 @@ import type {
     InstrumentedVariant,
     TargetSetupContext,
 } from '../types';
-import {
-    assertViteArtifacts,
-    getCanaryViteConfig,
-    getViteBuildEnvironment,
-    hasDependency,
-    packVitePlugin,
-    VITE_PACKAGE,
-} from '../vite-plugin';
+import { getCanaryViteConfig, VITE_PACKAGE } from '../vite-plugin';
 
 const TARGET_ID = 'chatwoot';
 const CHATWOOT_PACKAGE_NAME = '@chatwoot/chatwoot';
@@ -94,7 +93,7 @@ const getBuildCommand = (root: string, variant: CanaryVariant): CommandSpec => {
         args: ['exec', 'vite', 'build', '--config', CANARY_CONFIG, '--emptyOutDir'],
         cwd: root,
         env: {
-            ...getViteBuildEnvironment(variant),
+            ...getLiveDebuggerBuildEnvironment(variant),
             RAILS_ENV,
             [PUBLIC_DIR_ENV]: getPublicDirectory(variant),
             [PUBLIC_OUTPUT_DIR_ENV]: PUBLIC_OUTPUT_DIR,
@@ -114,7 +113,7 @@ export const createChatwootPhase = (): CanaryPhase => {
             assertLiveDebuggerBuildOutput(result, variant, LIVE_DEBUGGER_EXPECTATIONS);
         },
         assertArtifacts: async (filePaths, variant) => {
-            await assertViteArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
+            await assertInstrumentedArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
         },
         getSymbolsPath,
         assertSymbols: async (symbolsPath) => {
@@ -174,7 +173,7 @@ const setupChatwoot = async (context: TargetSetupContext): Promise<void> => {
     const lockfilePath = path.resolve(root, CHATWOOT_LOCKFILE);
     const dependencySnapshots = await readFiles([packageJsonPath, lockfilePath]);
     const targetEnvironment = getTargetCommandEnvironment(process.env);
-    const packageSpecifiers = await packVitePlugin(context, TARGET_ID);
+    const packageSpecifiers = await packPublishedPlugin(context, TARGET_ID, VITE_PACKAGE);
 
     registerCleanup({
         name: 'chatwoot-dependencies',

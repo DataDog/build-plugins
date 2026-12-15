@@ -10,6 +10,12 @@ import type { LiveDebuggerExpectations } from '../assertions/live-debugger';
 import { assertLiveDebuggerBuildOutput } from '../assertions/live-debugger';
 import { getTargetCommandEnvironment } from '../environment';
 import { readFiles, readJsonObject, restoreSnapshots } from '../files';
+import {
+    assertInstrumentedArtifacts,
+    getLiveDebuggerBuildEnvironment,
+    hasDependency,
+    packPublishedPlugin,
+} from '../published-plugin';
 import { CanaryCommandError, runCheckedCommand } from '../runner';
 import type {
     ArtifactSpec,
@@ -20,14 +26,7 @@ import type {
     InstrumentedVariant,
     TargetSetupContext,
 } from '../types';
-import {
-    assertViteArtifacts,
-    getCanaryViteConfig,
-    getViteBuildEnvironment,
-    hasDependency,
-    packVitePlugin,
-    VITE_PACKAGE,
-} from '../vite-plugin';
+import { getCanaryViteConfig, VITE_PACKAGE } from '../vite-plugin';
 
 const TARGET_ID = 'mastodon';
 const MASTODON_PACKAGE_NAME = '@mastodon/mastodon';
@@ -80,7 +79,7 @@ const getBuildCommand = (root: string, variant: CanaryVariant): CommandSpec => {
             '--emptyOutDir',
         ],
         cwd: root,
-        env: getViteBuildEnvironment(variant),
+        env: getLiveDebuggerBuildEnvironment(variant),
         label: `${PHASE_ID} ${variant} build`,
     };
 };
@@ -96,7 +95,7 @@ export const createMastodonPhase = (): CanaryPhase => {
             assertLiveDebuggerBuildOutput(result, variant, LIVE_DEBUGGER_EXPECTATIONS);
         },
         assertArtifacts: async (filePaths, variant) => {
-            await assertViteArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
+            await assertInstrumentedArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
         },
         getSymbolsPath,
     };
@@ -153,7 +152,7 @@ const setupMastodon = async (context: TargetSetupContext): Promise<void> => {
     const lockfilePath = path.resolve(root, MASTODON_LOCKFILE);
     const dependencySnapshots = await readFiles([packageJsonPath, lockfilePath]);
     const targetEnvironment = getTargetCommandEnvironment(process.env);
-    const packageSpecifiers = await packVitePlugin(context, TARGET_ID);
+    const packageSpecifiers = await packPublishedPlugin(context, TARGET_ID, VITE_PACKAGE);
 
     registerCleanup({
         name: 'mastodon-dependencies',
