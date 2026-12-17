@@ -107,10 +107,15 @@ const createLocalGitRunner = (specs: CommandSpec[]): RunCommand => {
     };
 };
 
-// Leaves out `fetch` and the `--no-tags origin <ref>` that every fetch ends with.
+// Leaves out the arguments every fetch has.
+const COMMON_FETCH_ARGS = ['fetch', '--no-tags', 'origin'];
+
 const getFetchArgs = (specs: CommandSpec[]): string[] => {
     const fetchSpecs = specs.filter((spec) => spec.args[0] === 'fetch');
-    return fetchSpecs.map((spec) => spec.args.slice(1, -3).join(' '));
+    return fetchSpecs.map((spec) => {
+        const args = spec.args.filter((arg) => !COMMON_FETCH_ARGS.includes(arg));
+        return args.join(' ');
+    });
 };
 
 describe('canary checkout', () => {
@@ -242,14 +247,14 @@ describe('canary checkout', () => {
                     'fetch deeper until the first-parent history reaches a commit before the cutoff',
                 committedBefore: '2026-01-06T00:00:00.000Z',
                 expectedCommit: 'beforeCutoff' as const,
-                expectedFetches: ['--depth 1', '--depth 64', '--depth 128'],
+                expectedFetches: ['--depth 1 main', '--depth 64 tip', '--depth 128 tip'],
             },
             {
                 description:
                     'check out the tip without fetching more history when it is old enough',
                 committedBefore: '2026-01-11T00:00:00.000Z',
                 expectedCommit: 'tip' as const,
-                expectedFetches: ['--depth 1'],
+                expectedFetches: ['--depth 1 main'],
             },
         ];
 
@@ -270,7 +275,10 @@ describe('canary checkout', () => {
                     token: undefined,
                 });
 
-                const fetchArgs = getFetchArgs(specs);
+                // Deeper fetches ask for the tip's SHA, not the branch, which can move.
+                const fetchArgs = getFetchArgs(specs).map((args) =>
+                    args.replace(commits.tip, 'tip'),
+                );
                 expect(commit).toBe(commits[expectedCommit]);
                 expect(fetchArgs).toEqual(expectedFetches);
             },

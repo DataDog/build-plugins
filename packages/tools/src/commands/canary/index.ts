@@ -401,9 +401,10 @@ class CanaryCheckout extends Command {
         description: "Fetch a canary target's checkout and resolve its toolchain.",
         details: `
             Fetches the target's repository into an empty directory and checks out its
-            temporary pin or --ref as is. Otherwise, it checks out the newest commit on the
-            target's tracked branch that is at least ${REGISTRY_HOLD_DAYS} days old: newer
-            commits can pin package versions that Datadog's npm mirror still holds back.
+            temporary pin or --ref as is. Otherwise, it follows the first parents of the
+            target's tracked branch back to the newest commit that is at least
+            ${REGISTRY_HOLD_DAYS} days old: newer commits can pin package versions that
+            Datadog's npm mirror still holds back.
             Pass the branch with --ref for its tip. Set GH_TOKEN to read private repositories.
 
             Then resolves the Node.js version and package manager the checkout declares,

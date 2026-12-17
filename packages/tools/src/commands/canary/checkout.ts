@@ -124,11 +124,20 @@ export const checkoutTarget = async ({
         since: string,
     ): Promise<string | undefined> => {
         const found = await runGit(
-            ['log', '--first-parent', '-1', `--before=${since}`, '--format=%H', tip],
+            [
+                'log',
+                '--first-parent',
+                '-1',
+                `--before=${since}`,
+                '--no-show-signature',
+                '--format=%H',
+                tip,
+            ],
             `find the newest commit of ${repository.name} ${ref} before ${since}`,
         );
-        const commit = found.output.trim();
-        return COMMIT_PATTERN.test(commit) ? commit : undefined;
+        // The output also has git's stderr, such as warnings.
+        const lines = found.output.split('\n');
+        return lines.find((line) => COMMIT_PATTERN.test(line));
     };
 
     const isShallow = async (): Promise<boolean> => {

@@ -84,7 +84,7 @@ yarn cli canary-checkout <target> --root /tmp/canary-target --artifacts-dir /tmp
 yarn cli canary <target> --root /tmp/canary-target --install --no-cleanup --artifacts-dir /tmp/canary-artifacts
 ```
 
-`canary-checkout` checks out the newest commit on the target's branch that is at least 3 days old. Datadog's npm mirror holds new package versions back, and a commit can only pin versions npm had published when it was made, so the mirror serves every version an older commit pins. A temporary pin or `--ref` is checked out as is: pass the branch with `--ref` for its tip.
+`canary-checkout` follows the first parents of the target's branch back to the newest commit that is at least 3 days old, so a merged branch counts from its merge commit. Datadog's npm mirror holds new package versions back, and a commit can only pin versions npm had published when it was made, so the mirror serves every version an older commit pins. A temporary pin or `--ref` is checked out as is: pass the branch with `--ref` for its tip.
 
 Each run writes a JSON report (customizable via `--report` or `--artifacts-dir`) and classifies failures as `plugin` (control passed, instrumented failed), `target` (target setup or control failed), or `registry` (npm mirror holdback on newly published packages, exits `75`).
 
