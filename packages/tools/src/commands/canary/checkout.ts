@@ -6,15 +6,39 @@ import { existsSync, mkdir } from '@dd/core/helpers/fs';
 import { glob } from 'glob';
 import path from 'path';
 
+import { REGISTRY_HOLD_MS } from './registry-hold';
 import { CanaryCommandError, runCheckedCommand, withRetries } from './runner';
 import type { CommandResult, RunCommand, TargetRepository } from './types';
 
+const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
+const COMMIT_TIME_PATTERN = /^\d+$/;
+
+export type CheckoutRef = {
+    // Branch or full commit SHA to fetch.
+    ref: string;
+    // When set, the canary checks out the newest commit on ref's first-parent
+    // history made before this time, instead of ref itself.
+    committedBefore: Date | undefined;
+};
+
 // A manual override wins over a temporary pin, which wins over the tracked branch.
+// The canary checks out an override or a pin as is. From the tracked branch, it
+// takes the newest commit that is at least REGISTRY_HOLD_MS old: a commit can only
+// pin package versions that npm had published when it was made, so Datadog's npm
+// mirror, which holds new versions back, serves every version that commit pins.
 export const getCheckoutRef = (
     repository: TargetRepository,
     override: string | undefined,
-): string => {
-    return override ?? repository.pin?.commit ?? repository.branch;
+    now: Date,
+): CheckoutRef => {
+    if (override !== undefined) {
+        return { ref: override, committedBefore: undefined };
+    }
+    if (repository.pin) {
+        return { ref: repository.pin.commit, committedBefore: undefined };
+    }
+    const cutoffMs = now.getTime() - REGISTRY_HOLD_MS;
+    return { ref: repository.branch, committedBefore: new Date(cutoffMs) };
 };
 
 // Passes the token to git through GIT_CONFIG_* variables, so it never appears in a
@@ -43,9 +67,12 @@ const assertEmptyDirectory = async (root: string): Promise<void> => {
     }
 };
 
-// Fetches exactly one commit, so even very large repositories check out quickly.
-// Works with a branch name or a full commit SHA.
+// Fetches as little history as it can, so even very large repositories check out
+// quickly: one commit, unless committedBefore is set and the tip is newer. Then it
+// also fetches the history since committedBefore, and one more commit on each path,
+// which reaches the newest older commit. Works with a branch name or a full commit SHA.
 export const checkoutTarget = async ({
+    committedBefore,
     networkRetryDelaysMs,
     ref,
     repository,
@@ -53,6 +80,7 @@ export const checkoutTarget = async ({
     runCommand,
     token,
 }: {
+    committedBefore: Date | undefined;
     networkRetryDelaysMs: number[];
     ref: string;
     repository: TargetRepository;
@@ -79,18 +107,53 @@ export const checkoutTarget = async ({
 
     const remoteUrl = `https://github.com/${repository.name}.git`;
     const authEnvironment = getGitAuthEnvironment(token);
+    const fetchRef = (args: string[], label: string): Promise<CommandResult> => {
+        return withRetries(
+            () => runGit(['fetch', ...args, '--no-tags', 'origin', ref], label, authEnvironment),
+            networkRetryDelaysMs,
+        );
+    };
+
+    // Finds the newest commit on ref's first-parent history made before cutoff.
+    // Git can't fetch the history since a time that's after the tip, so it only
+    // does when the tip is newer.
+    const findCommitBefore = async (cutoff: Date): Promise<string> => {
+        const since = cutoff.toISOString();
+        const tipTime = await runGit(
+            ['log', '-1', '--format=%ct', 'FETCH_HEAD'],
+            `read the time of ${repository.name} ${ref}`,
+        );
+        const tipSeconds = tipTime.output.trim();
+        if (!COMMIT_TIME_PATTERN.test(tipSeconds)) {
+            throw new CanaryCommandError(
+                `Could not read the commit time of ${repository.name} ${ref}: ${tipSeconds}`,
+            );
+        }
+        if (Number(tipSeconds) * 1_000 > cutoff.getTime()) {
+            await fetchRef(
+                [`--shallow-since=${since}`],
+                `fetch ${repository.name} ${ref} since ${since}`,
+            );
+            await fetchRef(['--deepen=1'], `fetch ${repository.name} ${ref} before ${since}`);
+        }
+        const found = await runGit(
+            ['log', '--first-parent', '-1', `--before=${since}`, '--format=%H', 'FETCH_HEAD'],
+            `find the newest commit of ${repository.name} ${ref} before ${since}`,
+        );
+        const commit = found.output.trim();
+        if (!COMMIT_PATTERN.test(commit)) {
+            throw new CanaryCommandError(
+                `${repository.name} ${ref} has no commit from before ${since}.`,
+            );
+        }
+        return commit;
+    };
+
     await runGit(['init', '--quiet'], 'initialize target checkout');
     await runGit(['remote', 'add', 'origin', remoteUrl], 'add target remote');
-    await withRetries(
-        () =>
-            runGit(
-                ['fetch', '--depth', '1', '--no-tags', 'origin', ref],
-                `fetch ${repository.name} ${ref}`,
-                authEnvironment,
-            ),
-        networkRetryDelaysMs,
-    );
-    await runGit(['checkout', '--quiet', '--detach', 'FETCH_HEAD'], `check out ${ref}`);
+    await fetchRef(['--depth', '1'], `fetch ${repository.name} ${ref}`);
+    const commit = committedBefore ? await findCommitBefore(committedBefore) : 'FETCH_HEAD';
+    await runGit(['checkout', '--quiet', '--detach', commit], `check out ${ref}`);
     const revision = await runGit(['rev-parse', 'HEAD'], 'resolve target commit');
     return revision.output.trim();
 };

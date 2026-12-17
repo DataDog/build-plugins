@@ -3,8 +3,10 @@
 // Copyright 2019-Present Datadog, Inc.
 
 import { existsSync, mkdir, outputFile, rm } from '@dd/core/helpers/fs';
+import { execFileSync } from 'child_process';
 import os from 'os';
 import path from 'path';
+import { pathToFileURL } from 'url';
 
 import {
     checkoutTarget,
@@ -12,15 +14,89 @@ import {
     getGitAuthEnvironment,
     resolveExistingCheckout,
 } from './checkout';
+import { StreamingCommandRunner } from './runner';
 import type { CommandSpec, RunCommand, TargetRepository } from './types';
 
 const TEST_ROOT = path.resolve(os.tmpdir(), `build-plugins-canary-checkout-${process.pid}`);
 const CHECKOUT_ROOT = path.resolve(TEST_ROOT, 'checkout');
+const ORIGIN_ROOT = path.resolve(TEST_ROOT, 'origin');
 const REPOSITORY: TargetRepository = {
     name: 'example/app',
     branch: 'main',
 };
 const TOKEN = 'ghs_secret-token';
+const NOW = new Date('2026-01-10T00:00:00.000Z');
+const THREE_DAYS_AGO = new Date('2026-01-07T00:00:00.000Z');
+
+// Keeps the user's own git configuration out of the git tests.
+const GIT_ISOLATION_ENVIRONMENT = { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+const GIT_IDENTITY_ENVIRONMENT = {
+    GIT_AUTHOR_EMAIL: 'canary@example.com',
+    GIT_AUTHOR_NAME: 'Canary',
+    GIT_COMMITTER_EMAIL: 'canary@example.com',
+    GIT_COMMITTER_NAME: 'Canary',
+};
+
+const runOriginGit = (args: string[], date?: string): string => {
+    const dateEnvironment = date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {};
+    const output = execFileSync('git', args, {
+        cwd: ORIGIN_ROOT,
+        encoding: 'utf-8',
+        env: {
+            PATH: process.env.PATH,
+            ...GIT_ISOLATION_ENVIRONMENT,
+            ...GIT_IDENTITY_ENVIRONMENT,
+            ...dateEnvironment,
+        },
+    });
+    return output.trim();
+};
+
+const commitToOrigin = (message: string, date: string): string => {
+    runOriginGit(['commit', '--quiet', '--allow-empty', '-m', message], date);
+    return runOriginGit(['rev-parse', 'HEAD']);
+};
+
+// Main's first-parent history: old, beforeCutoff, afterCutoff, a merge, tip. The
+// merged branch has a commit from before 2026-01-06 that is newer than beforeCutoff.
+const createOrigin = async (): Promise<Record<string, string>> => {
+    await mkdir(ORIGIN_ROOT);
+    runOriginGit(['init', '--quiet', '--initial-branch', 'main']);
+    const old = commitToOrigin('old', '2026-01-01T00:00:00Z');
+    const beforeCutoff = commitToOrigin('before the cutoff', '2026-01-05T00:00:00Z');
+    runOriginGit(['checkout', '--quiet', '-b', 'feature']);
+    const mergedBeforeCutoff = commitToOrigin('merged, before the cutoff', '2026-01-05T12:00:00Z');
+    commitToOrigin('merged, after the cutoff', '2026-01-08T00:00:00Z');
+    runOriginGit(['checkout', '--quiet', 'main']);
+    commitToOrigin('after the cutoff', '2026-01-07T00:00:00Z');
+    runOriginGit(['merge', '--quiet', '--no-ff', '-m', 'merge', 'feature'], '2026-01-09T00:00:00Z');
+    const tip = commitToOrigin('tip', '2026-01-10T00:00:00Z');
+    return { beforeCutoff, mergedBeforeCutoff, old, tip };
+};
+
+// Runs real git commands, with the GitHub URL of REPOSITORY pointing to ORIGIN_ROOT.
+const createLocalGitRunner = (specs: CommandSpec[]): RunCommand => {
+    const commandRunner = new StreamingCommandRunner();
+    const remoteUrl = `https://github.com/${REPOSITORY.name}.git`;
+    const originUrl = pathToFileURL(ORIGIN_ROOT).href;
+    return (spec) => {
+        specs.push(spec);
+        const env = {
+            ...spec.env,
+            ...GIT_ISOLATION_ENVIRONMENT,
+            GIT_CONFIG_COUNT: '1',
+            GIT_CONFIG_KEY_0: `url.${originUrl}.insteadOf`,
+            GIT_CONFIG_VALUE_0: remoteUrl,
+        };
+        return commandRunner.run({ ...spec, env });
+    };
+};
+
+// Leaves out `fetch` and the `--no-tags origin <ref>` that every fetch ends with.
+const getFetchArgs = (specs: CommandSpec[]): string[] => {
+    const fetchSpecs = specs.filter((spec) => spec.args[0] === 'fetch');
+    return fetchSpecs.map((spec) => spec.args.slice(1, -3).join(' '));
+};
 
 describe('canary checkout', () => {
     beforeEach(async () => {
@@ -33,29 +109,35 @@ describe('canary checkout', () => {
 
     const refCases = [
         {
-            description: 'use the tracked branch',
+            description: 'use the newest commit on the tracked branch that is 3 days old',
             repository: REPOSITORY,
             override: undefined,
-            expected: 'main',
+            expected: { ref: 'main', committedBefore: THREE_DAYS_AGO },
         },
         {
-            description: 'prefer a temporary pin over the branch',
+            description: 'prefer a temporary pin over the branch, as is',
             repository: { ...REPOSITORY, pin: { commit: 'abc123', reason: 'Upstream is broken.' } },
             override: undefined,
-            expected: 'abc123',
+            expected: { ref: 'abc123', committedBefore: undefined },
         },
         {
-            description: 'prefer a manual override over a pin',
+            description: 'prefer a manual override over a pin, as is',
             repository: { ...REPOSITORY, pin: { commit: 'abc123', reason: 'Upstream is broken.' } },
             override: 'release',
-            expected: 'release',
+            expected: { ref: 'release', committedBefore: undefined },
+        },
+        {
+            description: 'check out the tracked branch as is when it is the manual override',
+            repository: REPOSITORY,
+            override: 'main',
+            expected: { ref: 'main', committedBefore: undefined },
         },
     ];
 
     test.each(refCases)('should $description', ({ repository, override, expected }) => {
-        const ref = getCheckoutRef(repository, override);
+        const checkoutRef = getCheckoutRef(repository, override, NOW);
 
-        expect(ref).toBe(expected);
+        expect(checkoutRef).toEqual(expected);
     });
 
     test('should pass no git configuration without a token', () => {
@@ -79,6 +161,7 @@ describe('canary checkout', () => {
         };
 
         const commit = await checkoutTarget({
+            committedBefore: undefined,
             networkRetryDelaysMs: [0, 0],
             ref: 'main',
             repository: REPOSITORY,
@@ -113,6 +196,7 @@ describe('canary checkout', () => {
         const runCommand = jest.fn<ReturnType<RunCommand>, Parameters<RunCommand>>();
 
         const promise = checkoutTarget({
+            committedBefore: undefined,
             networkRetryDelaysMs: [],
             ref: 'main',
             repository: REPOSITORY,
@@ -124,6 +208,70 @@ describe('canary checkout', () => {
         await expect(promise).rejects.toThrow('is not empty');
         expect(runCommand).not.toHaveBeenCalled();
     });
+    const commitAgeCases = [
+        {
+            description:
+                'check out the newest commit before the cutoff on the first-parent history',
+            committedBefore: '2026-01-06T00:00:00.000Z',
+            expectedCommit: 'beforeCutoff',
+            expectedFetches: [
+                '--depth 1',
+                '--shallow-since=2026-01-06T00:00:00.000Z',
+                '--deepen=1',
+            ],
+        },
+        {
+            description: 'check out the tip without fetching more history when it is old enough',
+            committedBefore: '2026-01-11T00:00:00.000Z',
+            expectedCommit: 'tip',
+            expectedFetches: ['--depth 1'],
+        },
+    ];
+
+    test.each(commitAgeCases)(
+        'should $description',
+        async ({ committedBefore, expectedCommit, expectedFetches }) => {
+            const commits = await createOrigin();
+            const specs: CommandSpec[] = [];
+            const runCommand = createLocalGitRunner(specs);
+            const cutoff = new Date(committedBefore);
+
+            const commit = await checkoutTarget({
+                committedBefore: cutoff,
+                networkRetryDelaysMs: [],
+                ref: 'main',
+                repository: REPOSITORY,
+                root: CHECKOUT_ROOT,
+                runCommand,
+                token: undefined,
+            });
+
+            const fetchArgs = getFetchArgs(specs);
+            expect(commit).toBe(commits[expectedCommit]);
+            expect(fetchArgs).toEqual(expectedFetches);
+        },
+    );
+
+    test('should fail when the branch has no commit from before the cutoff', async () => {
+        await createOrigin();
+        const runCommand = createLocalGitRunner([]);
+        const cutoff = new Date('2025-12-01T00:00:00.000Z');
+
+        const promise = checkoutTarget({
+            committedBefore: cutoff,
+            networkRetryDelaysMs: [],
+            ref: 'main',
+            repository: REPOSITORY,
+            root: CHECKOUT_ROOT,
+            runCommand,
+            token: undefined,
+        });
+
+        await expect(promise).rejects.toThrow(
+            'example/app main has no commit from before 2025-12-01T00:00:00.000Z.',
+        );
+    });
+
     test('should resolve the commit of an existing checkout without fetching', async () => {
         await mkdir(path.resolve(CHECKOUT_ROOT, '.git'));
         const specs: CommandSpec[] = [];
