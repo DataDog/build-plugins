@@ -117,16 +117,18 @@ describe('web-ui canary target', () => {
     test('should let web-ui turn Live Debugger on with any bundler', () => {
         const config = [
             'const liveDebugger =',
-            "    bundler === 'rspack' && plugins.includes('liveDebugger')",
-            '        ? getLiveDebuggerConfig()',
+            "    plugins.includes('liveDebugger') &&",
+            "    (bundler === 'rspack' || liveDebuggerOverrides)",
+            '        ? getLiveDebuggerConfig(liveDebuggerOverrides)',
             '        : undefined;',
         ].join('\n');
 
         expect(allowLiveDebuggerWithEsbuild(config)).toBe(
             [
                 'const liveDebugger =',
-                "    plugins.includes('liveDebugger')",
-                '        ? getLiveDebuggerConfig()',
+                "    plugins.includes('liveDebugger') &&",
+                '    (true)',
+                '        ? getLiveDebuggerConfig(liveDebuggerOverrides)',
                 '        : undefined;',
             ].join('\n'),
         );
@@ -134,15 +136,20 @@ describe('web-ui canary target', () => {
 
     const unexpectedConfigCases = [
         {
-            description: 'reject a config without the Rspack-only condition',
-            config: "const liveDebugger = plugins.includes('liveDebugger');",
+            description: 'reject a config without the Rspack-or-overrides condition',
+            config: [
+                'const liveDebugger =',
+                "    bundler === 'rspack' && plugins.includes('liveDebugger')",
+                '        ? getLiveDebuggerConfig()',
+                '        : undefined;',
+            ].join('\n'),
             expected: 'found 0',
         },
         {
-            description: 'reject a config with several Rspack-only conditions',
+            description: 'reject a config with several Rspack-or-overrides conditions',
             config: [
-                "const a = bundler === 'rspack' && plugins.includes('liveDebugger');",
-                "const b = bundler === 'rspack' && plugins.includes('liveDebugger');",
+                "const a = bundler === 'rspack' || liveDebuggerOverrides;",
+                "const b = bundler === 'rspack' || liveDebuggerOverrides;",
             ].join('\n'),
             expected: 'found 2',
         },

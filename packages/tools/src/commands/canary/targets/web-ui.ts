@@ -52,12 +52,14 @@ const LIVE_DEBUGGER_EXPECTATIONS: LiveDebuggerExpectations = {
     sourceMaps: false,
 };
 
-// web-ui only turns Live Debugger on in its Rspack builds. When the esbuild phase
-// runs, setup lifts that condition. Rspack builds already meet it, so the other
-// phases build as before. web-ui still only starts the Browser Debugger SDK in
+// web-ui turns Live Debugger on in its Rspack builds, and in other builds only when
+// they pass Live Debugger overrides, which the SPA's esbuild build doesn't. When the
+// esbuild phase runs, setup lifts that condition, so the esbuild build gets the same
+// Live Debugger config as the Rspack builds. Rspack builds already meet it, so the
+// other phases build as before. web-ui still only starts the Browser Debugger SDK in
 // Rspack builds, so the esbuild phase checks the build, not the running app.
-const RSPACK_ONLY_LIVE_DEBUGGER = "bundler === 'rspack' && plugins.includes('liveDebugger')";
-const ANY_BUNDLER_LIVE_DEBUGGER = "plugins.includes('liveDebugger')";
+const RSPACK_OR_OVERRIDES_CONDITION = "bundler === 'rspack' || liveDebuggerOverrides";
+const ANY_BUNDLER_CONDITION = 'true';
 
 // The entries of the main build. Each phase builds the entries' variant for its
 // bundler, such as spa-rspack or spa-esbuild.
@@ -98,13 +100,13 @@ const PHASES: Record<WebUiPhaseId, { buildTool: 'esbuild' | 'rspack'; args: stri
 };
 
 export const allowLiveDebuggerWithEsbuild = (config: string): string => {
-    const occurrences = config.split(RSPACK_ONLY_LIVE_DEBUGGER).length - 1;
+    const occurrences = config.split(RSPACK_OR_OVERRIDES_CONDITION).length - 1;
     if (occurrences !== 1) {
         throw new CanaryCommandError(
-            `Expected one "${RSPACK_ONLY_LIVE_DEBUGGER}" in ${WEB_UI_BUILD_PLUGIN_CONFIG}, found ${occurrences}. Update the web-ui canary target.`,
+            `Expected one "${RSPACK_OR_OVERRIDES_CONDITION}" in ${WEB_UI_BUILD_PLUGIN_CONFIG}, found ${occurrences}. Update the web-ui canary target.`,
         );
     }
-    return config.replace(RSPACK_ONLY_LIVE_DEBUGGER, ANY_BUNDLER_LIVE_DEBUGGER);
+    return config.replace(RSPACK_OR_OVERRIDES_CONDITION, ANY_BUNDLER_CONDITION);
 };
 
 export const containsLinkReference = (value: unknown): boolean => {
@@ -399,6 +401,20 @@ const setupWebUi = async ({
         label: 'link local build plugins into web-ui',
     };
     await runCheckedCommand(runCommand, linkSpec);
+
+    // Yarn 6's link only adds portal resolutions to package.json, without installing.
+    // Install them now: the first build would otherwise install them itself, which
+    // fails on CI, where installs are immutable by default, and would count the
+    // install's time toward that build's duration. Like the cleanup's install, it
+    // skips builds: web-ui turns off dependency scripts, and would only rerun its
+    // own postinstall.
+    const linkInstallSpec: CommandSpec = {
+        command: 'yarn',
+        args: ['install', '--no-immutable', '--mode=skip-build'],
+        cwd: root,
+        label: 'install linked build plugins into web-ui',
+    };
+    await runCheckedCommand(runCommand, linkInstallSpec);
 
     if (!phaseIds.includes(ESBUILD_PHASE_ID)) {
         return;
