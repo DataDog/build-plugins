@@ -10,6 +10,8 @@ import type {
 import { bootstrapWorkerRequire } from '@dd/core/helpers/workerPool';
 import { parentPort, workerData } from 'worker_threads';
 
+import type { TraceMappingRuntime } from '../symbol-table/trace-range';
+
 import { setTransformRequire } from './index';
 import type {
     InstrumentFileResult,
@@ -31,12 +33,36 @@ const remappingMod = workerRequire('@jridgewell/remapping') as
     | RemappingFn
     | { default: RemappingFn };
 const remapping = typeof remappingMod === 'function' ? remappingMod : remappingMod.default;
+
+const isTraceMappingRuntime = (value: unknown): value is TraceMappingRuntime => {
+    if (typeof value !== 'object' || value === null) {
+        return false;
+    }
+    const TraceMapCtor: unknown = Reflect.get(value, 'TraceMap');
+    const decodedMappingsFn: unknown = Reflect.get(value, 'decodedMappings');
+    const traceSegmentFn: unknown = Reflect.get(value, 'traceSegment');
+    return (
+        typeof TraceMapCtor === 'function' &&
+        typeof decodedMappingsFn === 'function' &&
+        typeof traceSegmentFn === 'function'
+    );
+};
+
+const loadTraceMapping = (): TraceMappingRuntime => {
+    const mod: unknown = workerRequire('@jridgewell/trace-mapping');
+    if (!isTraceMappingRuntime(mod)) {
+        throw new Error('Failed to load @jridgewell/trace-mapping in live-debugger worker');
+    }
+    return mod;
+};
+
+const traceMapping = loadTraceMapping();
 const initData = data.initData;
 
 parentPort.on('message', (message: WorkerRequestMessage<LiveDebuggerWorkerTask>) => {
     const { taskId, payload } = message;
     try {
-        const result = instrumentFile(payload, initData, remapping);
+        const result = instrumentFile(payload, initData, remapping, traceMapping);
         const response: WorkerResponseMessage<InstrumentFileResult> = {
             taskId,
             ok: true,

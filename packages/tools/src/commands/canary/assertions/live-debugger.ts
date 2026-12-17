@@ -186,8 +186,7 @@ export const assertLiveDebuggerArtifacts = async (
     }
 };
 
-// The files of the functions in a symbol scope and the scopes it contains. A
-// function's scope has its function ID.
+// The files of the instrumented functions in a symbol scope and the scopes it contains.
 const getFunctionSourceFiles = (scope: unknown): string[] => {
     if (!isJsonObject(scope)) {
         return [];
@@ -196,11 +195,15 @@ const getFunctionSourceFiles = (scope: unknown): string[] => {
     const nestedScopes: unknown[] = Array.isArray(scope.scopes) ? scope.scopes : [];
     const nestedFiles = nestedScopes.flatMap(getFunctionSourceFiles);
     const languageSpecifics = scope.language_specifics;
-    const functionId = isJsonObject(languageSpecifics) ? languageSpecifics.function_id : undefined;
+    const isInstrumentedFunction =
+        scope.scope_type === 'FUNCTION' &&
+        isJsonObject(languageSpecifics) &&
+        (languageSpecifics.instrumented === true ||
+            (languageSpecifics.instrumented === undefined &&
+                typeof languageSpecifics.function_id === 'string' &&
+                languageSpecifics.function_id !== ''));
     const sourceFile = scope.source_file;
-    const isFunction =
-        scope.scope_type === 'FUNCTION' && typeof functionId === 'string' && functionId !== '';
-    return isFunction && typeof sourceFile === 'string'
+    return isInstrumentedFunction && typeof sourceFile === 'string'
         ? [sourceFile, ...nestedFiles]
         : nestedFiles;
 };

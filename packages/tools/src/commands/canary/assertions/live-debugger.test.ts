@@ -50,16 +50,17 @@ const WITHOUT_SOURCE_MAPS: LiveDebuggerExpectations = {
 };
 
 // Symbols as Live Debugger writes them, with a function in each source file.
-const getSymbols = (sourceFiles: string[]): SymbolTablePayload => {
+const getSymbols = (sourceFiles: string[], instrumented = true): SymbolTablePayload => {
     const entries = sourceFiles.map((sourceFile, index): SymbolTableEntry => {
         return {
             key: `${sourceFile};${index}`,
-            functionId: `functionId${index}`,
+            functionId: instrumented ? `functionId${index}` : undefined,
             name: 'total',
             sourceFile,
             start: { line: 1, column: 0 },
             end: { line: 3, column: 0 },
             parentKey: undefined,
+            instrumented,
         };
     });
     const table = { entries, chunkDebugIds: undefined, fileChunkDebugIds: undefined };
@@ -481,6 +482,11 @@ describe('Live Debugger canary assertions', () => {
             symbols: {
                 scopes: [{ scope_type: 'MODULE', source_file: 'src/Cart.vue', scopes: [] }],
             },
+            error: 'contain no function from a .vue file',
+        },
+        {
+            description: 'reject symbols when .vue functions are all uninstrumented',
+            symbols: getSymbols(['src/Cart.vue'], false),
             error: 'contain no function from a .vue file',
         },
         {

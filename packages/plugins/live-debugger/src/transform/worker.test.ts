@@ -4,8 +4,10 @@
 
 import { TransformWorkerPool } from '@dd/core/helpers/workerPool';
 import remapping from '@jridgewell/remapping';
+import { TraceMap, decodedMappings, traceSegment } from '@jridgewell/trace-mapping';
 import { build } from 'esbuild';
 import fs from 'fs';
+import MagicString from 'magic-string';
 import { builtinModules } from 'module';
 import os from 'os';
 import path from 'path';
@@ -63,7 +65,8 @@ describe('live-debugger built worker', () => {
             (m) => m[1],
         );
         // Optional peer deps are loaded lazily inside loadKnownPeerDep(), and
-        // @jridgewell/remapping is loaded via workerRequire() after bootstrap.
+        // @jridgewell/remapping and @jridgewell/trace-mapping are loaded via workerRequire() after
+        // bootstrap.
         const forbiddenTopLevel = allStaticRequires.filter(
             (name) =>
                 !builtinModules.includes(name) &&
@@ -99,27 +102,74 @@ describe('live-debugger built worker', () => {
             filePath: '/repo/src/greet.js',
             repositoryRoot: '/repo',
             hasUndefinedTopLevelThis: false,
+            instrument: true,
+            collectSymbols: true,
         };
         const unchangedTask: LiveDebuggerWorkerTask = {
             code: 'export const VERSION = "1.0.0";\n',
             filePath: '/repo/src/version.js',
             repositoryRoot: '/repo',
             hasUndefinedTopLevelThis: false,
+            instrument: true,
+            collectSymbols: true,
         };
+        const originalExcluded =
+            '\n\n\n\n\n\n\n\n\nexport function excludedHelper(x) {\n  return x + 1;\n}\n';
+        const excludedMagic = new MagicString(originalExcluded);
+        excludedMagic.remove(0, 9);
+        const symbolOnlyTask: LiveDebuggerWorkerTask = {
+            code: excludedMagic.toString(),
+            filePath: '/repo/src/excluded.js',
+            repositoryRoot: '/repo',
+            hasUndefinedTopLevelThis: false,
+            instrument: false,
+            collectSymbols: true,
+            inputMap: excludedMagic
+                .generateMap({ hires: true, source: 'src/excluded.js' })
+                .toString(),
+        };
+        const traceMapping = { TraceMap, decodedMappings, traceSegment };
 
         try {
-            const [workerInstrumented, workerUnchanged] = await Promise.all([
+            const [workerInstrumented, workerUnchanged, workerSymbolOnly] = await Promise.all([
                 pool.run(instrumentedTask),
                 pool.run(unchangedTask),
+                pool.run(symbolOnlyTask),
             ]);
 
-            const inlineInstrumented = instrumentFile(instrumentedTask, initData, remapping);
-            const inlineUnchanged = instrumentFile(unchangedTask, initData, remapping);
+            const inlineInstrumented = instrumentFile(
+                instrumentedTask,
+                initData,
+                remapping,
+                traceMapping,
+            );
+            const inlineUnchanged = instrumentFile(
+                unchangedTask,
+                initData,
+                remapping,
+                traceMapping,
+            );
+            const inlineSymbolOnly = instrumentFile(
+                symbolOnlyTask,
+                initData,
+                remapping,
+                traceMapping,
+            );
 
             expect(workerInstrumented).toEqual(inlineInstrumented);
             expect(workerInstrumented.unchanged).toBe(false);
             expect(workerUnchanged).toEqual(inlineUnchanged);
             expect(workerUnchanged.unchanged).toBe(true);
+            expect(workerSymbolOnly).toEqual(inlineSymbolOnly);
+            expect(workerSymbolOnly.unchanged).toBe(true);
+            expect(workerSymbolOnly.uninstrumentedFunctions).toEqual([
+                {
+                    readableId: 'src/excluded.js;excludedHelper',
+                    start: { line: 10, column: 34 },
+                    end: { line: 12, column: 0 },
+                    parentReadableId: undefined,
+                },
+            ]);
         } finally {
             await pool.terminateAll();
         }

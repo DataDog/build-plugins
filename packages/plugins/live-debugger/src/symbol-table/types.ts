@@ -24,12 +24,28 @@ export type ChunkFunctions = {
     // Undefined when the chunk has no debug ID.
     debugId: string | undefined;
     functions: ChunkFunction[];
+    // Repository-relative paths of source files that shipped in this chunk, when known.
+    sourceFiles?: readonly string[];
+};
+
+// A function that was not instrumented, recorded from its module's AST. Plain data so bundler
+// caches can store it alongside the module.
+export type ModuleUninstrumentedFunction = {
+    // `<module path>;<qualified name>`, matching the readable IDs of instrumented functions.
+    readableId: string;
+    // Original positions of the function body's start and end, or undefined when unmapped.
+    start: SourcePosition | undefined;
+    end: SourcePosition | undefined;
+    // Readable ID of the closest enclosing function in the same module, if any.
+    parentReadableId: string | undefined;
 };
 
 export type SymbolTableEntry = {
     // Identifies the entry: the same function in several chunks has the same key.
     key: string;
-    functionId: string;
+    // Hash of the readable ID for instrumented functions; undefined for uninstrumented functions.
+    functionId: string | undefined;
+    instrumented: boolean;
     name: string;
     // Path relative to the repository root.
     sourceFile: string;

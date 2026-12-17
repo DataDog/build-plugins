@@ -10,6 +10,7 @@ import type MagicStringType from 'magic-string';
 import type { SourceMap } from 'magic-string';
 
 import { LIVE_DEBUGGER_THROW_FUNCTION, SKIP_INSTRUMENTATION_COMMENT } from '../constants';
+import type { ModuleUninstrumentedFunction } from '../symbol-table/types';
 import type { DecoratorSyntax, FunctionKind } from '../types';
 
 import type { BabelPath, BabelTypesModule } from './babel-path.types';
@@ -220,6 +221,10 @@ export interface TransformOptions {
     // Whether the bundler is known to make `this` at the top level of an ES module `undefined`.
     // Arrow functions there then pass `void 0` to the hooks; see getReceiverArg.
     hasUndefinedTopLevelThis: boolean;
+    // Whether to instrument eligible functions. When false, only collects function symbols.
+    instrument?: boolean;
+    // Whether to collect uninstrumented function symbols for SymDB.
+    collectSymbols?: boolean;
 }
 
 // TypeScript files, which can't contain JSX. In them, `<number>value` is a type assertion, where
@@ -259,6 +264,8 @@ export interface TransformResult {
     map?: SourceMap;
     // The readable IDs of the instrumented functions.
     readableIds: ReadableFunctionIds;
+    // Functions in the module that were not instrumented.
+    uninstrumentedFunctions: ModuleUninstrumentedFunction[];
     failedCount: number;
     instrumentedCount: number;
     skippedByCommentCount: number;
@@ -282,6 +289,8 @@ export function transformCode(options: TransformOptions): TransformResult {
         decorators,
         exceptionReplay,
         hasUndefinedTopLevelThis,
+        instrument = true,
+        collectSymbols = true,
     } = options;
 
     let failedCount = 0;
@@ -290,38 +299,48 @@ export function transformCode(options: TransformOptions): TransformResult {
     let skippedUnsupportedCount = 0;
     let totalFunctions = 0;
 
-    if (containsUnsupportedImports(code)) {
-        return {
-            code,
-            readableIds: {},
-            failedCount,
-            instrumentedCount,
-            skippedByCommentCount,
-            skippedFileCount: 1,
-            skippedUnsupportedCount,
-            totalFunctions,
-        };
-    }
+    const hasUnsupportedImports = instrument && containsUnsupportedImports(code);
+    const shouldInstrument = instrument && !hasUnsupportedImports;
+    const skippedFileCount = hasUnsupportedImports ? 1 : 0;
 
-    if (!HAS_FUNCTION_SYNTAX.test(code)) {
+    if ((!shouldInstrument && !collectSymbols) || !HAS_FUNCTION_SYNTAX.test(code)) {
         return {
             code,
             readableIds: {},
+            uninstrumentedFunctions: [],
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
-            skippedFileCount: 0,
+            skippedFileCount,
             skippedUnsupportedCount,
             totalFunctions,
         };
     }
 
     getTransformRuntime();
-    const ast = parse(code, {
-        sourceType: 'unambiguous',
-        plugins: getParserPlugins(decorators, filePath),
-        sourceFilename: filePath,
-    });
+    let ast: BabelTypes.File;
+    try {
+        ast = parse(code, {
+            sourceType: 'unambiguous',
+            plugins: getParserPlugins(decorators, filePath),
+            sourceFilename: filePath,
+        });
+    } catch (error) {
+        if (hasUnsupportedImports) {
+            return {
+                code,
+                readableIds: {},
+                uninstrumentedFunctions: [],
+                failedCount,
+                instrumentedCount,
+                skippedByCommentCount,
+                skippedFileCount,
+                skippedUnsupportedCount,
+                totalFunctions,
+            };
+        }
+        throw error;
+    }
 
     // Babel parses a file as a module when it has module syntax, such as `import` or `export`.
     // Other files keep `this`: they may be CommonJS, which a later plugin can still convert.
@@ -336,18 +355,21 @@ export function transformCode(options: TransformOptions): TransformResult {
     const functionIdPath = getFunctionIdPath(filePath, repositoryRoot);
     const functionIds = createFunctionIdGenerator(functionIdPath, babelTypes);
     const readableIds: ReadableFunctionIds = {};
+    const uninstrumentedFunctions: ModuleUninstrumentedFunction[] = [];
+    const functionStack: string[] = [];
     // Offsets of the identifiers named `arguments` or `eval`, which can reassign parameters without
     // assigning their bindings. Only collected in files that may contain them.
     const parameterAliasOffsets: number[] = [];
-    const parameterAliasVisitor = mayContainParameterAliases(code)
-        ? {
-              Identifier(path: BabelPath<BabelTypes.Identifier>) {
-                  if (isParameterAlias(path.node.name)) {
-                      parameterAliasOffsets.push(path.node.start!);
-                  }
-              },
-          }
-        : {};
+    const parameterAliasVisitor =
+        shouldInstrument && mayContainParameterAliases(code)
+            ? {
+                  Identifier(path: BabelPath<BabelTypes.Identifier>) {
+                      if (isParameterAlias(path.node.name)) {
+                          parameterAliasOffsets.push(path.node.start!);
+                      }
+                  },
+              }
+            : {};
     let probeVarCounter = 0;
 
     // @babel/parser and @babel/traverse bundle separate copies of @babel/types,
@@ -365,9 +387,39 @@ export function transformCode(options: TransformOptions): TransformResult {
         },
         Function: {
             enter(path: BabelPath<BabelTypes.Function>) {
-                totalFunctions++;
                 // Before the skip checks, so skipped functions don't change the IDs of other functions.
                 const readableId = functionIds.enterFunction(path);
+                const parentReadableId = functionStack[functionStack.length - 1];
+                functionStack.push(readableId);
+
+                const recordUninstrumented = () => {
+                    if (!collectSymbols) {
+                        return;
+                    }
+                    const bodyLoc = path.node.body.loc;
+                    uninstrumentedFunctions.push({
+                        readableId,
+                        start: bodyLoc
+                            ? { line: bodyLoc.start.line, column: bodyLoc.start.column }
+                            : undefined,
+                        // Babel's `loc.end` is exclusive (one column past the closing token).
+                        // Normalize to inclusive so it matches chunk-located ranges.
+                        end: bodyLoc
+                            ? {
+                                  line: bodyLoc.end.line,
+                                  column: Math.max(0, bodyLoc.end.column - 1),
+                              }
+                            : undefined,
+                        parentReadableId,
+                    });
+                };
+
+                if (!shouldInstrument) {
+                    recordUninstrumented();
+                    return;
+                }
+
+                totalFunctions++;
 
                 const derivedConstructor = getDerivedConstructor(path, babelTypes);
                 if (derivedConstructor) {
@@ -383,6 +435,7 @@ export function transformCode(options: TransformOptions): TransformResult {
 
                 if (!canInstrumentFunction(path, babelTypes)) {
                     skippedUnsupportedCount++;
+                    recordUninstrumented();
                     return;
                 }
 
@@ -391,6 +444,7 @@ export function transformCode(options: TransformOptions): TransformResult {
                     shouldSkipFunction(path, SKIP_INSTRUMENTATION_COMMENT, babelTypes)
                 ) {
                     skippedByCommentCount++;
+                    recordUninstrumented();
                     return;
                 }
 
@@ -399,11 +453,13 @@ export function transformCode(options: TransformOptions): TransformResult {
                     !functionTypes.includes(getFunctionKind(path.node, babelTypes))
                 ) {
                     skippedUnsupportedCount++;
+                    recordUninstrumented();
                     return;
                 }
 
                 if (namedOnly && !getFunctionName(path, babelTypes)) {
                     skippedUnsupportedCount++;
+                    recordUninstrumented();
                     return;
                 }
 
@@ -490,9 +546,11 @@ export function transformCode(options: TransformOptions): TransformResult {
                     instrumentedCount++;
                 } catch (error) {
                     failedCount++;
+                    recordUninstrumented();
                 }
             },
             exit() {
+                functionStack.pop();
                 functionIds.exit();
             },
         },
@@ -502,10 +560,11 @@ export function transformCode(options: TransformOptions): TransformResult {
         return {
             code,
             readableIds,
+            uninstrumentedFunctions,
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
-            skippedFileCount: 0,
+            skippedFileCount,
             skippedUnsupportedCount,
             totalFunctions,
         };
@@ -547,10 +606,11 @@ export function transformCode(options: TransformOptions): TransformResult {
         code: s.toString(),
         map: s.generateMap({ source: filePath, hires: true }),
         readableIds,
+        uninstrumentedFunctions,
         failedCount,
         instrumentedCount,
         skippedByCommentCount,
-        skippedFileCount: 0,
+        skippedFileCount,
         skippedUnsupportedCount,
         totalFunctions,
     };

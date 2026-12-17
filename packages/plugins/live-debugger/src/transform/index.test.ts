@@ -2173,6 +2173,195 @@ describe('transformCode', () => {
             );
         });
     });
+
+    describe('uninstrumented function symbol collection', () => {
+        it('should collect skipped functions with line ranges and parent readable IDs', () => {
+            const code = [
+                'class Widget {',
+                '    constructor(value) {',
+                '        this.onReady = () => value;',
+                '    }',
+                '    *items() {',
+                '        yield 1;',
+                '    }',
+                '}',
+                '// @dd-no-instrumentation',
+                'function hotPath() {',
+                '    function inner() { return 1; }',
+                '    return inner();',
+                '}',
+                'function outer() {',
+                '    return [1].map((x) => x * 2);',
+                '}',
+            ].join('\n');
+
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                honorSkipComments: true,
+                namedOnly: true,
+            });
+
+            expect(result.instrumentedCount).toBe(3);
+            expect(result.uninstrumentedFunctions).toEqual([
+                {
+                    readableId: 'src/utils.ts;Widget.constructor',
+                    start: { line: 2, column: 23 },
+                    end: { line: 4, column: 4 },
+                    parentReadableId: undefined,
+                },
+                {
+                    readableId: 'src/utils.ts;Widget.items',
+                    start: { line: 5, column: 13 },
+                    end: { line: 7, column: 4 },
+                    parentReadableId: undefined,
+                },
+                {
+                    readableId: 'src/utils.ts;hotPath',
+                    start: { line: 10, column: 19 },
+                    end: { line: 13, column: 0 },
+                    parentReadableId: undefined,
+                },
+                {
+                    readableId: 'src/utils.ts;outer/<anonymous>',
+                    start: { line: 15, column: 26 },
+                    end: { line: 15, column: 30 },
+                    parentReadableId: 'src/utils.ts;outer',
+                },
+            ]);
+        });
+
+        it('should collect all functions without modifying code when instrument is false', () => {
+            const code = [
+                'export function outer(x) {',
+                '    const inner = (y) => x + y;',
+                '    return inner(1);',
+                '}',
+            ].join('\n');
+
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                instrument: false,
+            });
+
+            expect(result.code).toBe(code);
+            expect(result.map).toBeUndefined();
+            expect(result.instrumentedCount).toBe(0);
+            expect(result.totalFunctions).toBe(0);
+            expect(result.readableIds).toEqual({});
+            expect(result.uninstrumentedFunctions).toEqual([
+                {
+                    readableId: 'src/utils.ts;outer',
+                    start: { line: 1, column: 25 },
+                    end: { line: 4, column: 0 },
+                    parentReadableId: undefined,
+                },
+                {
+                    readableId: 'src/utils.ts;outer/inner',
+                    start: { line: 2, column: 25 },
+                    end: { line: 2, column: 29 },
+                    parentReadableId: 'src/utils.ts;outer',
+                },
+            ]);
+        });
+
+        it('should still collect functions as uninstrumented for files with unsupported imports', () => {
+            const code = [
+                'import worker from "foo?worker";',
+                'export function run() {',
+                '    return worker;',
+                '}',
+            ].join('\n');
+
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code,
+            });
+
+            expect(result.code).toBe(code);
+            expect(result.map).toBeUndefined();
+            expect(result.instrumentedCount).toBe(0);
+            expect(result.skippedFileCount).toBe(1);
+            expect(result.uninstrumentedFunctions).toEqual([
+                {
+                    readableId: 'src/utils.ts;run',
+                    start: { line: 2, column: 22 },
+                    end: { line: 4, column: 0 },
+                    parentReadableId: undefined,
+                },
+            ]);
+        });
+
+        it('should skip collecting uninstrumented symbols when collectSymbols is false', () => {
+            const code = [
+                'class Widget {',
+                '    constructor() {}',
+                '    render() { return 1; }',
+                '}',
+            ].join('\n');
+
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                collectSymbols: false,
+            });
+
+            expect(result.instrumentedCount).toBe(1);
+            expect(result.uninstrumentedFunctions).toEqual([]);
+
+            const unsupportedCode =
+                'import w from "foo?worker";\nexport function run() { return w; }';
+            const skippedResult = transformCode({
+                ...BASE_OPTIONS,
+                code: unsupportedCode,
+                collectSymbols: false,
+            });
+
+            expect(skippedResult.code).toBe(unsupportedCode);
+            expect(skippedResult.skippedFileCount).toBe(1);
+            expect(skippedResult.uninstrumentedFunctions).toEqual([]);
+        });
+
+        it('should not name anonymous functions after synthetic $dd_rv temporaries when re-parsing instrumented code', () => {
+            const code = [
+                'export function setup() {',
+                '    return () => 1;',
+                '}',
+                'export const curry = (a) => (b) => a + b;',
+                'export function makeGen() {',
+                '    return function* () {',
+                '        yield 1;',
+                '    };',
+                '}',
+            ].join('\n');
+
+            const instrumented = transformCode({
+                ...BASE_OPTIONS,
+                code,
+                instrument: true,
+                collectSymbols: false,
+            });
+            const knownReadableIds = new Set(Object.values(instrumented.readableIds));
+
+            const recovered = transformCode({
+                ...BASE_OPTIONS,
+                code: instrumented.code,
+                instrument: false,
+                collectSymbols: true,
+            });
+            const remaining = recovered.uninstrumentedFunctions.filter(
+                (fn) => !knownReadableIds.has(fn.readableId),
+            );
+
+            expect(
+                recovered.uninstrumentedFunctions.some((fn) => fn.readableId.includes('$dd_rv')),
+            ).toBe(false);
+            expect(remaining.map((fn) => fn.readableId)).toEqual([
+                'src/utils.ts;makeGen/<anonymous>',
+            ]);
+        });
+    });
 });
 
 interface RuntimeGlobal {

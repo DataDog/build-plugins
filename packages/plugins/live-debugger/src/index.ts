@@ -2,6 +2,7 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+import { readFileSync } from '@dd/core/helpers/fs';
 import {
     WorkerStartupError,
     WorkerTerminatedError,
@@ -13,24 +14,35 @@ import type { GetPlugins, GlobalContext, PluginOptions } from '@dd/core/types';
 import { InjectPosition } from '@dd/core/types';
 import remapping from '@jridgewell/remapping';
 import type { SourceMapInput } from '@jridgewell/remapping';
+import { decodedMappings, TraceMap, traceSegment } from '@jridgewell/trace-mapping';
+import path from 'path';
 import type { TransformResult, UnpluginBuildContext } from 'unplugin';
 
 import { CONFIG_KEY, DEFAULT_EXCLUDE, DEFAULT_FILE_EXTENSIONS, PLUGIN_NAME } from './constants';
-import { createFileExtensionPattern, createFileFilter } from './filter';
+import {
+    createFileFilter,
+    createSymbolCollectionFilter,
+    getNativeExcludePatterns,
+    getNativeIncludePatterns,
+} from './filter';
 import { getRepositoryRoot } from './paths';
 import { getRuntimeBootstrap } from './runtime-bootstrap';
+import { mapUninstrumentedPositions } from './symbol-table/trace-range';
+import type { ModuleUninstrumentedFunction } from './symbol-table/types';
 import { getSymbolTablePlugin } from './symbol-table';
+import { getFunctionIdPath, isOutsideRoot } from './transform/functionIdPath';
 import type {
     InstrumentFileResult,
     LiveDebuggerWorkerInitData,
     LiveDebuggerWorkerTask,
 } from './transform/instrumentFile';
 import { instrumentFile } from './transform/instrumentFile';
-import { HAS_FUNCTION_SYNTAX, containsUnsupportedImports } from './transform';
+import { HAS_FUNCTION_SYNTAX, containsUnsupportedImports, transformCode } from './transform';
 import type { LiveDebuggerOptions, LiveDebuggerOptionsWithDefaults } from './types';
 import { validateOptions } from './validate';
 
 const WORKER_FILENAME = 'live-debugger-worker.js';
+const TRACE_MAPPING_RUNTIME = { TraceMap, decodedMappings, traceSegment };
 
 export { CONFIG_KEY, PLUGIN_NAME };
 
@@ -54,8 +66,7 @@ export const getLiveDebuggerPlugin = (
 ): PluginOptions => {
     const log = context.getLogger(PLUGIN_NAME);
     const shouldInstrumentFile = createFileFilter(pluginOptions);
-    const fileExtensionPattern = createFileExtensionPattern(pluginOptions.fileExtensions);
-    const nativeInclude = fileExtensionPattern ? [fileExtensionPattern] : pluginOptions.include;
+    const shouldCollectSymbols = createSymbolCollectionFilter(pluginOptions, shouldInstrumentFile);
 
     let instrumentedCount = 0;
     let failedCount = 0;
@@ -79,10 +90,113 @@ export const getLiveDebuggerPlugin = (
                 ? inputOptions.moduleContext
                 : undefined;
     };
+    // Looked up on the first transform, once the bundler has set the build root.
+    const getFunctionIdRoot = () => {
+        if (repositoryRoot === undefined) {
+            repositoryRoot = getRepositoryRoot(context.buildRoot) ?? context.buildRoot;
+        }
+        return repositoryRoot;
+    };
+
+    const collectCachedModuleSymbols = (
+        moduleId: string,
+        code: string,
+        sourceMap?: unknown,
+        knownReadableIds?: ReadonlySet<string>,
+    ): ModuleUninstrumentedFunction[] => {
+        const root = getFunctionIdRoot();
+        const relativePath = getFunctionIdPath(moduleId, root);
+        if (isOutsideRoot(relativePath)) {
+            return [];
+        }
+
+        // Without a source map (e.g. Rollup/Vite cache recovery), `code` is post-transform and may
+        // carry injected lines from instrumentation or upstream plugins. Read the original file
+        // from disk when `moduleId` is a plain path so line numbers stay exact; otherwise drop
+        // positions rather than publishing shifted ones.
+        let sourceCode = code;
+        let stripPositions = false;
+        if (!sourceMap) {
+            const diskSource = readOriginalDiskSource(moduleId);
+            if (diskSource !== undefined) {
+                sourceCode = diskSource;
+            } else {
+                stripPositions = true;
+            }
+        }
+
+        const collectFromSource = (
+            inputCode: string,
+            map: unknown,
+            dropPositions: boolean,
+        ): ModuleUninstrumentedFunction[] => {
+            if (!HAS_FUNCTION_SYNTAX.test(inputCode)) {
+                return [];
+            }
+            const result = transformCode({
+                code: inputCode,
+                filePath: moduleId,
+                repositoryRoot: root,
+                honorSkipComments: pluginOptions.honorSkipComments,
+                functionTypes: pluginOptions.functionTypes,
+                namedOnly: pluginOptions.namedOnly,
+                decorators: pluginOptions.decorators,
+                exceptionReplay: pluginOptions.exceptionReplay,
+                hasUndefinedTopLevelThis: getModuleContext?.(moduleId) === 'undefined',
+                instrument: false,
+                collectSymbols: true,
+            });
+            let functions = result.uninstrumentedFunctions;
+            if (knownReadableIds && knownReadableIds.size > 0) {
+                functions = functions.filter((fn) => !knownReadableIds.has(fn.readableId));
+            }
+            if (dropPositions) {
+                return functions.map((fn) => ({ ...fn, start: undefined, end: undefined }));
+            }
+            if (map && functions.length > 0) {
+                functions = mapUninstrumentedPositions(
+                    functions,
+                    inputCode,
+                    map,
+                    TRACE_MAPPING_RUNTIME,
+                );
+            }
+            return functions;
+        };
+
+        try {
+            return collectFromSource(sourceCode, sourceMap, stripPositions);
+        } catch (error) {
+            if (sourceCode !== code) {
+                // Disk file wasn't directly parseable as JS/TS (e.g. a `.vue` SFC); fall back
+                // to the transformed module code without positions so we never emit shifted lines.
+                try {
+                    return collectFromSource(code, undefined, true);
+                } catch (fallbackError) {
+                    log.debug(`Could not collect cached symbols in ${moduleId}: ${fallbackError}`);
+                    return [];
+                }
+            }
+            log.debug(`Could not collect cached symbols in ${moduleId}: ${error}`);
+            return [];
+        }
+    };
+
     // Vite's dev server doesn't apply Rollup's options, and passes them to `buildStart` as given.
     let isViteBuild = false;
-    const symbolTable = getSymbolTablePlugin(pluginOptions, context, log, shouldInstrumentFile);
+    const symbolTable = getSymbolTablePlugin(
+        pluginOptions,
+        context,
+        log,
+        shouldCollectSymbols,
+        collectCachedModuleSymbols,
+    );
     const symbolTableHooks = symbolTable.hooks;
+    const mayCollectUninstrumented = symbolTable.mayCollectUninstrumented();
+    const nativeInclude = getNativeIncludePatterns(pluginOptions, mayCollectUninstrumented);
+    const nativeExclude = mayCollectUninstrumented
+        ? getNativeExcludePatterns(pluginOptions.exclude)
+        : [...pluginOptions.exclude];
 
     const instrumentOptions: LiveDebuggerWorkerInitData = {
         honorSkipComments: pluginOptions.honorSkipComments,
@@ -90,14 +204,6 @@ export const getLiveDebuggerPlugin = (
         namedOnly: pluginOptions.namedOnly,
         decorators: pluginOptions.decorators,
         exceptionReplay: pluginOptions.exceptionReplay,
-    };
-
-    // Looked up on the first transform, once the bundler has set the build root.
-    const getFunctionIdRoot = () => {
-        if (repositoryRoot === undefined) {
-            repositoryRoot = getRepositoryRoot(context.buildRoot) ?? context.buildRoot;
-        }
-        return repositoryRoot;
     };
 
     const workerCount = Number.isFinite(DD_LD_LIMIT) ? 0 : getTransformWorkerCount();
@@ -122,33 +228,70 @@ export const getLiveDebuggerPlugin = (
 
     const recordResult = (
         result: InstrumentFileResult,
-        id: string,
+        task: LiveDebuggerWorkerTask,
         buildContext: UnpluginBuildContext,
     ): TransformResult => {
-        instrumentedCount += result.instrumentedCount;
-        totalFunctions += result.totalFunctions;
-        failedCount += result.failedCount;
-        skippedByCommentCount += result.skippedByCommentCount;
-        skippedFileCount += result.skippedFileCount;
-        skippedUnsupportedCount += result.skippedUnsupportedCount;
+        if (task.instrument) {
+            instrumentedCount += result.instrumentedCount;
+            totalFunctions += result.totalFunctions;
+            failedCount += result.failedCount;
+            skippedByCommentCount += result.skippedByCommentCount;
+            skippedFileCount += result.skippedFileCount;
+            skippedUnsupportedCount += result.skippedUnsupportedCount;
 
-        if (result.totalFunctions > 0) {
-            totalFilesWithFunctions++;
+            if (result.totalFunctions > 0) {
+                totalFilesWithFunctions++;
+            }
+        }
+
+        // Webpack and Rspack pass `task.inputMap` so `instrumentFile` already mapped positions.
+        // Rollup and Vite expose upstream transforms via `getCombinedSourcemap()` instead.
+        let uninstrumentedFunctions = result.uninstrumentedFunctions;
+        if (task.collectSymbols && !task.inputMap && uninstrumentedFunctions.length > 0) {
+            const combinedMap = getCombinedSourceMap(buildContext);
+            if (combinedMap) {
+                uninstrumentedFunctions = mapUninstrumentedPositions(
+                    uninstrumentedFunctions,
+                    task.code,
+                    combinedMap,
+                    TRACE_MAPPING_RUNTIME,
+                );
+            }
         }
 
         if (result.unchanged) {
+            if (task.collectSymbols || uninstrumentedFunctions.length > 0) {
+                symbolTable.keepModuleSymbols({
+                    buildContext,
+                    moduleId: task.filePath,
+                    readableIds: {},
+                    uninstrumentedFunctions,
+                    unchanged: true,
+                    collectedSymbols: task.collectSymbols,
+                });
+            }
             return null;
         }
 
         transformedFileCount++;
 
         if (result.mapComposeError) {
-            log.error(`Failed to compose source map for ${id}: ${result.mapComposeError}`, {
-                forward: true,
-            });
+            log.error(
+                `Failed to compose source map for ${task.filePath}: ${result.mapComposeError}`,
+                {
+                    forward: true,
+                },
+            );
         }
 
-        const meta = symbolTable.keepReadableIds(buildContext, result.readableIds);
+        const meta = symbolTable.keepModuleSymbols({
+            buildContext,
+            moduleId: task.filePath,
+            readableIds: result.readableIds,
+            uninstrumentedFunctions,
+            unchanged: false,
+            collectedSymbols: task.collectSymbols,
+        });
 
         // unplugin passes `meta` on to Rollup and Vite, though its type doesn't list it.
         const transformed = {
@@ -159,15 +302,28 @@ export const getLiveDebuggerPlugin = (
         return transformed;
     };
 
+    const logTransformError = (task: LiveDebuggerWorkerTask, error: unknown) => {
+        if (task.instrument) {
+            log.error(`Instrumentation Error in ${task.filePath}: ${error}`, { forward: true });
+        } else {
+            log.debug(`Could not collect symbols in ${task.filePath}: ${error}`);
+        }
+    };
+
     const runInline = (
         task: LiveDebuggerWorkerTask,
         buildContext: UnpluginBuildContext,
     ): TransformResult => {
         try {
-            const result = instrumentFile(task, instrumentOptions, remapping);
-            return recordResult(result, task.filePath, buildContext);
+            const result = instrumentFile(
+                task,
+                instrumentOptions,
+                remapping,
+                TRACE_MAPPING_RUNTIME,
+            );
+            return recordResult(result, task, buildContext);
         } catch (e) {
-            log.error(`Instrumentation Error in ${task.filePath}: ${e}`, { forward: true });
+            logTransformError(task, e);
             return null;
         }
     };
@@ -182,7 +338,7 @@ export const getLiveDebuggerPlugin = (
             filter: {
                 id: {
                     include: nativeInclude,
-                    exclude: pluginOptions.exclude,
+                    exclude: nativeExclude,
                 },
             },
             handler(code, id) {
@@ -193,19 +349,35 @@ export const getLiveDebuggerPlugin = (
                 // Enforce all file filters at runtime because unplugin's
                 // native filter is not applied in bundler child compilations
                 // (e.g., web worker bundles in rspack/webpack).
-                if (!shouldInstrumentFile(id)) {
-                    return null;
+                const shouldInstrument = shouldInstrumentFile(id);
+                const isLimitReached = shouldInstrument && totalFilesWithFunctions >= DD_LD_LIMIT;
+                const instrument = shouldInstrument && !isLimitReached;
+                const collectSymbols = symbolTable.shouldCollectUninstrumented();
+
+                if (!instrument) {
+                    if (!collectSymbols) {
+                        return null;
+                    }
+                    if (!shouldInstrument && !shouldCollectSymbols(id)) {
+                        return null;
+                    }
                 }
 
-                if (totalFilesWithFunctions >= DD_LD_LIMIT) {
-                    return null;
+                const root = getFunctionIdRoot();
+                if (!instrument) {
+                    const relativePath = getFunctionIdPath(id, root);
+                    if (isOutsideRoot(relativePath)) {
+                        return null;
+                    }
                 }
 
                 const task: LiveDebuggerWorkerTask = {
                     code,
                     filePath: id,
-                    repositoryRoot: getFunctionIdRoot(),
+                    repositoryRoot: root,
                     hasUndefinedTopLevelThis: getModuleContext?.(id) === 'undefined',
+                    instrument,
+                    collectSymbols,
                     inputMap: getInputSourceMap(this),
                 };
 
@@ -215,19 +387,36 @@ export const getLiveDebuggerPlugin = (
                     return runInline(task, this);
                 }
 
-                // Fast-path before worker serialization for files that cannot
-                // be instrumented (e.g., barrels, JSON-like exports, unsupported imports).
-                if (containsUnsupportedImports(code)) {
-                    skippedFileCount++;
+                // Fast-path before worker serialization for files without function syntax
+                // (e.g., barrels, JSON-like exports) or unsupported imports when no symbols are
+                // needed.
+                if (!HAS_FUNCTION_SYNTAX.test(code)) {
+                    if (instrument && containsUnsupportedImports(code)) {
+                        skippedFileCount++;
+                    }
+                    if (collectSymbols) {
+                        symbolTable.keepModuleSymbols({
+                            buildContext: this,
+                            moduleId: id,
+                            readableIds: {},
+                            uninstrumentedFunctions: [],
+                            unchanged: true,
+                            collectedSymbols: true,
+                        });
+                    }
                     return null;
                 }
-                if (!HAS_FUNCTION_SYNTAX.test(code)) {
+
+                if (!collectSymbols && containsUnsupportedImports(code)) {
+                    if (instrument) {
+                        skippedFileCount++;
+                    }
                     return null;
                 }
 
                 return workerPool
                     .run(task)
-                    .then((result) => recordResult(result, id, this))
+                    .then((result) => recordResult(result, task, this))
                     .catch((e) => {
                         if (e instanceof WorkerTerminatedError) {
                             return null;
@@ -241,7 +430,7 @@ export const getLiveDebuggerPlugin = (
                             }
                             return runInline(task, this);
                         }
-                        log.error(`Instrumentation Error in ${id}: ${e}`, { forward: true });
+                        logTransformError(task, e);
                         return null;
                     });
             },
@@ -342,4 +531,30 @@ function callHook<This, Args extends unknown[], Result>(
 function getInputSourceMap(ctx: UnpluginBuildContext): SourceMapInput | undefined {
     const native = ctx.getNativeBuildContext?.();
     return (native as { inputSourceMap?: SourceMapInput })?.inputSourceMap;
+}
+
+/**
+ * Return Rollup/Vite's combined source map for upstream transforms of the current module, if any.
+ */
+function getCombinedSourceMap(ctx: UnpluginBuildContext): unknown {
+    const getCombined: unknown = Reflect.get(ctx, 'getCombinedSourcemap');
+    if (typeof getCombined !== 'function') {
+        return undefined;
+    }
+    try {
+        return getCombined.call(ctx);
+    } catch {
+        return undefined;
+    }
+}
+
+function readOriginalDiskSource(moduleId: string): string | undefined {
+    if (!path.isAbsolute(moduleId) || moduleId.includes('\0') || /[?#]/.test(moduleId)) {
+        return undefined;
+    }
+    try {
+        return readFileSync(moduleId);
+    } catch {
+        return undefined;
+    }
 }
