@@ -402,10 +402,12 @@ const setupWebUi = async ({
     };
     await runCheckedCommand(runCommand, linkSpec);
 
-    // Yarn 6's link only adds portal overrides to package.json, without installing.
+    // Yarn 6's link only adds portal resolutions to package.json, without installing.
     // Install them now: the first build would otherwise install them itself, which
-    // fails on CI, where installs are immutable by default, and adds to its time.
-    // The linked packages have no install scripts, so the install skips builds.
+    // fails on CI, where installs are immutable by default, and would count the
+    // install's time toward that build's duration. Like the cleanup's install, it
+    // skips builds: web-ui turns off dependency scripts, and would only rerun its
+    // own postinstall.
     const linkInstallSpec: CommandSpec = {
         command: 'yarn',
         args: ['install', '--no-immutable', '--mode=skip-build'],

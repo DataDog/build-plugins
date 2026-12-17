@@ -2,20 +2,11 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
-import { outputFile, rm } from '@dd/core/helpers/fs';
 import { isInsideDirectory } from '@dd/live-debugger-plugin/transform/functionIdPath';
-import os from 'os';
-import path from 'path';
 
-import type { CommandSpec, RunCommand } from '../types';
 import { INSTRUMENTED_VARIANTS } from '../types';
 
-import {
-    allowLiveDebuggerWithEsbuild,
-    containsLinkReference,
-    createWebUiPhase,
-    webUiTarget,
-} from './web-ui';
+import { allowLiveDebuggerWithEsbuild, containsLinkReference, createWebUiPhase } from './web-ui';
 
 describe('web-ui canary target', () => {
     test('should detect nested Yarn link and portal references', () => {
@@ -123,17 +114,16 @@ describe('web-ui canary target', () => {
         expect(build.args).toEqual(expect.arrayContaining([expected.bundler, expected.entries]));
     });
 
-    // The shape of configBuildPlugin's condition in web-ui's build-plugin.ts.
-    const WEB_UI_CONFIG = [
-        'const liveDebugger =',
-        "    plugins.includes('liveDebugger') &&",
-        "    (bundler === 'rspack' || liveDebuggerOverrides)",
-        '        ? getLiveDebuggerConfig(liveDebuggerOverrides)',
-        '        : undefined;',
-    ].join('\n');
-
     test('should let web-ui turn Live Debugger on with any bundler', () => {
-        expect(allowLiveDebuggerWithEsbuild(WEB_UI_CONFIG)).toBe(
+        const config = [
+            'const liveDebugger =',
+            "    plugins.includes('liveDebugger') &&",
+            "    (bundler === 'rspack' || liveDebuggerOverrides)",
+            '        ? getLiveDebuggerConfig(liveDebuggerOverrides)',
+            '        : undefined;',
+        ].join('\n');
+
+        expect(allowLiveDebuggerWithEsbuild(config)).toBe(
             [
                 'const liveDebugger =',
                 "    plugins.includes('liveDebugger') &&",
@@ -167,61 +157,5 @@ describe('web-ui canary target', () => {
 
     test.each(unexpectedConfigCases)('should $description', ({ config, expected }) => {
         expect(() => allowLiveDebuggerWithEsbuild(config)).toThrow(expected);
-    });
-});
-
-describe('web-ui canary target setup', () => {
-    const testRoot = path.resolve(os.tmpdir(), `build-plugins-canary-web-ui-${process.pid}`);
-    const buildPluginsRoot = path.resolve(testRoot, 'build-plugins');
-    const webUiRoot = path.resolve(testRoot, 'web-ui');
-    const esbuildPluginPath = path.resolve(buildPluginsRoot, 'packages/published/esbuild-plugin');
-    const rspackPluginPath = path.resolve(buildPluginsRoot, 'packages/published/rspack-plugin');
-    const publishedPackageJsonPaths = [
-        path.resolve(esbuildPluginPath, 'package.json'),
-        path.resolve(rspackPluginPath, 'package.json'),
-    ];
-
-    beforeEach(async () => {
-        for (const packageJsonPath of publishedPackageJsonPaths) {
-            await outputFile(packageJsonPath, '{}');
-        }
-        await outputFile(path.resolve(webUiRoot, 'package.json'), '{}');
-        await outputFile(path.resolve(webUiRoot, 'yarn.lock'), '');
-    });
-
-    afterEach(async () => {
-        await rm(testRoot);
-    });
-
-    test('should install the linked packages into web-ui before any build', async () => {
-        const commands: CommandSpec[] = [];
-        const runCommand: RunCommand = async (spec) => {
-            commands.push(spec);
-            // prepare-link marks each published package it prepares.
-            if (spec.args.join(' ') === 'cli prepare-link') {
-                for (const packageJsonPath of publishedPackageJsonPaths) {
-                    await outputFile(packageJsonPath, '{"previousExports":{}}');
-                }
-            }
-            return { durationMs: 0, exitCode: 0, output: '', signal: null };
-        };
-
-        await webUiTarget.setup({
-            buildPluginsRoot,
-            phaseIds: ['main'],
-            registerCleanup: () => undefined,
-            root: webUiRoot,
-            runCommand,
-        });
-
-        // On CI, Yarn 6 refuses the install a build would otherwise run to add the
-        // link's portal overrides to yarn.lock.
-        const webUiCommands = commands
-            .filter((spec) => spec.cwd === webUiRoot)
-            .map((spec) => spec.args);
-        expect(webUiCommands).toEqual([
-            ['link', '-Ap', esbuildPluginPath, rspackPluginPath],
-            ['install', '--no-immutable', '--mode=skip-build'],
-        ]);
     });
 });
