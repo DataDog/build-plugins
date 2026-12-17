@@ -330,6 +330,7 @@ export function transformCode(options: TransformOptions): TransformResult {
         return {
             code,
             readableIds: {},
+            functionVariables: {},
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
@@ -354,6 +355,7 @@ export function transformCode(options: TransformOptions): TransformResult {
         return {
             code,
             readableIds: {},
+            functionVariables: {},
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
