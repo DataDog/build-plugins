@@ -10,8 +10,9 @@ import os from 'os';
 import path from 'path';
 
 import { formatCheckoutAlert } from './alert';
+import type { CheckoutRef } from './checkout';
 import { checkoutTarget, getCheckoutRef, resolveExistingCheckout } from './checkout';
-import { fetchNpmPublishedAt } from './registry-hold';
+import { fetchNpmPublishedAt, REGISTRY_HOLD_MS } from './registry-hold';
 import {
     CanaryRegistryHoldError,
     NETWORK_RETRY_DELAYS_MS,
@@ -54,6 +55,9 @@ const ALERT_FILE = 'slack-message.txt';
 // EX_TEMPFAIL: the run failed only because Datadog's npm mirror still holds back
 // new package versions. CI allows this exit code, so it doesn't alert.
 const REGISTRY_HOLD_EXIT_CODE = 75;
+
+const DAY_MS = 24 * 60 * 60 * 1_000;
+const REGISTRY_HOLD_DAYS = REGISTRY_HOLD_MS / DAY_MS;
 
 const getTargetOrThrow = (name: string): CanaryTarget => {
     const target = getCanaryTarget(name);
@@ -396,9 +400,12 @@ class CanaryCheckout extends Command {
         category: 'Verification',
         description: "Fetch a canary target's checkout and resolve its toolchain.",
         details: `
-            Fetches one commit of the target's repository into an empty directory: the tip
-            of its tracked branch, its temporary pin, or --ref. Set GH_TOKEN to read private
-            repositories.
+            Fetches the target's repository into an empty directory and checks out its
+            temporary pin or --ref as is. Otherwise, it follows the first parents of the
+            target's tracked branch back to the newest commit that is at least
+            ${REGISTRY_HOLD_DAYS} days old: newer commits can pin package versions that
+            Datadog's npm mirror still holds back.
+            Pass the branch with --ref for its tip. Set GH_TOKEN to read private repositories.
 
             Then resolves the Node.js version and package manager the checkout declares,
             prints them, and writes them to ${TOOLCHAIN_FILE} in --artifacts-dir.
@@ -438,7 +445,8 @@ class CanaryCheckout extends Command {
     });
 
     ref = Option.String('--ref', {
-        description: "Branch or full commit SHA to use instead of the target's branch or pin.",
+        description:
+            "Branch or full commit SHA to check out as is, instead of the target's branch or pin.",
     });
 
     artifactsDirectory = Option.String('--artifacts-dir', {
@@ -451,7 +459,11 @@ class CanaryCheckout extends Command {
             throw new UsageError('--ref and --existing cannot be combined.');
         }
         const root = path.resolve(this.root);
-        const ref = this.existing ? 'HEAD' : getCheckoutRef(target.repository, this.ref);
+        const now = new Date();
+        const checkoutRef: CheckoutRef = this.existing
+            ? { ref: 'HEAD', committedBefore: undefined }
+            : getCheckoutRef(target.repository, this.ref, now);
+        const { committedBefore, ref } = checkoutRef;
         const pin = target.repository.pin;
         if (pin && !this.ref && !this.existing) {
             this.context.stdout.write(
@@ -467,6 +479,7 @@ class CanaryCheckout extends Command {
             const commit = this.existing
                 ? await resolveExistingCheckout({ root, runCommand: commandRunner.run })
                 : await checkoutTarget({
+                      committedBefore,
                       networkRetryDelaysMs: NETWORK_RETRY_DELAYS_MS,
                       ref,
                       repository: target.repository,
@@ -484,6 +497,12 @@ class CanaryCheckout extends Command {
                 ? `Using the existing ${target.repository.name} checkout at ${commit}.`
                 : `Checked out ${target.repository.name} ${ref} at ${commit}.`;
             this.context.stdout.write(`\n[Canary] ${checkoutMessage}\n`);
+            if (committedBefore) {
+                const cutoff = committedBefore.toISOString();
+                this.context.stdout.write(
+                    `[Canary] It's the newest commit from before ${cutoff}. Newer commits can pin package versions that Datadog's npm mirror still holds back. For the tip, pass --ref ${ref}, or set CANARY_TARGET_REF in build-plugins-ci.\n`,
+                );
+            }
             this.context.stdout.write(
                 `[Canary] Node.js ${toolchain.node.version} comes from ${toolchain.node.source}.\n`,
             );

@@ -112,9 +112,10 @@ export type TargetSetupContext = {
 export type TargetRepository = {
     // GitHub repository, as `owner/name`.
     name: string;
-    // Branch whose tip the canary builds.
+    // Branch the canary builds: its newest commit that is at least REGISTRY_HOLD_MS
+    // old, so Datadog's npm mirror serves every package version it pins.
     branch: string;
-    // Temporary pin used instead of the branch tip, for example while upstream is
+    // Temporary pin used instead of the branch, for example while upstream is
     // broken. Link the tracking issue in the reason.
     pin?: {
         commit: string;
