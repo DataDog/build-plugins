@@ -4,7 +4,7 @@
 
 import { FUNCTION_ID_SEPARATOR } from '../constants';
 import { isOutsideRoot } from '../transform/functionIdPath';
-import { parseFunctionId } from '../transform/functionId';
+import { canBeAncestorReadableId, parseFunctionId } from '../transform/functionId';
 
 import type {
     ChunkFunction,
@@ -43,6 +43,16 @@ const formatPosition = (position: SourcePosition | undefined) =>
 const comparePositions = (a: SourcePosition, b: SourcePosition): number =>
     a.line - b.line || a.column - b.column;
 
+// Whether [outerStart, outerEnd] encloses [innerStart, innerEnd], allowing equal boundaries
+// (for example single-line nested functions mapped through a line-only source map).
+const contains = (
+    outerStart: SourcePosition,
+    outerEnd: SourcePosition,
+    innerStart: SourcePosition,
+    innerEnd: SourcePosition,
+): boolean =>
+    comparePositions(outerStart, innerStart) <= 0 && comparePositions(innerEnd, outerEnd) <= 0;
+
 // Whether [outerStart, outerEnd] encloses [innerStart, innerEnd] with at least one strict boundary.
 const containsStrictly = (
     outerStart: SourcePosition,
@@ -53,6 +63,26 @@ const containsStrictly = (
     const startOrder = comparePositions(outerStart, innerStart);
     const endOrder = comparePositions(innerEnd, outerEnd);
     return startOrder <= 0 && endOrder <= 0 && (startOrder < 0 || endOrder < 0);
+};
+
+// Whether `parent` can genuinely enclose `child` in the same file. Minifiers can inline a sibling
+// function into its caller, so generated chunk nesting alone is not enough: verify readable-ID
+// ancestry and, when both have source locations, inclusive source-position containment.
+// Note: a top-level anonymous parent (`<anonymous>`) passes readable-ID ancestry for any top-level
+// function, so rejecting a sibling inlined into it requires source positions.
+const canEnclose = (
+    parent: Pick<ChunkFunction, 'start' | 'end'>,
+    parentReadableId: string,
+    child: Pick<ChunkFunction, 'start' | 'end'>,
+    childReadableId: string,
+): boolean => {
+    if (!canBeAncestorReadableId(parentReadableId, childReadableId)) {
+        return false;
+    }
+    if (parent.start && parent.end && child.start && child.end) {
+        return contains(parent.start, parent.end, child.start, child.end);
+    }
+    return true;
 };
 
 // The same function can be in several chunks, or in several output formats of the same build.
@@ -121,16 +151,46 @@ const removeUnlocatedCopies = (
         return false;
     });
 
-    const getKeptParentKey = (parentKey: string | undefined) => {
-        let keptParentKey = parentKey;
-        while (keptParentKey !== undefined && removedParentKeys.has(keptParentKey)) {
-            keptParentKey = removedParentKeys.get(keptParentKey);
+    const keptEntryByKey = new Map<string, SymbolTableEntry>();
+    for (const entry of keptEntries) {
+        keptEntryByKey.set(entry.key, entry);
+    }
+
+    const getKeptParentKey = (entry: SymbolTableEntry) => {
+        const entryReadableId = readableIdByKey.get(entry.key);
+        let keptParentKey = entry.parentKey;
+        const visited = new Set<string>([entry.key]);
+
+        while (keptParentKey !== undefined && !visited.has(keptParentKey)) {
+            visited.add(keptParentKey);
+            if (removedParentKeys.has(keptParentKey)) {
+                keptParentKey = removedParentKeys.get(keptParentKey);
+                continue;
+            }
+
+            const candidate = keptEntryByKey.get(keptParentKey);
+            if (!candidate) {
+                return undefined;
+            }
+
+            const candidateReadableId = readableIdByKey.get(candidate.key);
+            if (
+                candidate.sourceFile === entry.sourceFile &&
+                candidateReadableId !== undefined &&
+                entryReadableId !== undefined &&
+                canEnclose(candidate, candidateReadableId, entry, entryReadableId)
+            ) {
+                return candidate.key;
+            }
+
+            keptParentKey = candidate.parentKey;
         }
-        return keptParentKey;
+
+        return undefined;
     };
 
     return keptEntries.map((entry) => {
-        const parentKey = getKeptParentKey(entry.parentKey);
+        const parentKey = getKeptParentKey(entry);
         return { ...entry, parentKey };
     });
 };
@@ -146,13 +206,23 @@ const isLocatedEntry = (entry: SymbolTableEntry): entry is LocatedEntry =>
 const findTightestEnclosing = (
     candidates: readonly LocatedEntry[],
     inner: LocatedEntry,
+    readableIdByKey: ReadonlyMap<string, string>,
 ): LocatedEntry | undefined => {
+    const innerReadableId = readableIdByKey.get(inner.key);
     let best: LocatedEntry | undefined;
     for (const candidate of candidates) {
         if (candidate.key === inner.key) {
             continue;
         }
         if (!containsStrictly(candidate.start, candidate.end, inner.start, inner.end)) {
+            continue;
+        }
+        const candidateReadableId = readableIdByKey.get(candidate.key);
+        if (
+            candidateReadableId !== undefined &&
+            innerReadableId !== undefined &&
+            !canBeAncestorReadableId(candidateReadableId, innerReadableId)
+        ) {
             continue;
         }
         if (!best) {
@@ -170,6 +240,44 @@ const findTightestEnclosing = (
         }
     }
     return best;
+};
+
+// When the same function appears in multiple chunks (or multiple times in one chunk), keep the
+// tightest valid located parent rather than whatever chunk happened to be processed first.
+const shouldPreferParent = (
+    currentParentKey: string | undefined,
+    candidateParentKey: string,
+    entries: ReadonlyMap<string, SymbolTableEntry>,
+): boolean => {
+    if (currentParentKey === undefined) {
+        return true;
+    }
+
+    const currentParent = entries.get(currentParentKey);
+    const candidateParent = entries.get(candidateParentKey);
+    if (!currentParent || !candidateParent) {
+        return false;
+    }
+
+    if (!isLocatedEntry(currentParent) && isLocatedEntry(candidateParent)) {
+        return true;
+    }
+    if (isLocatedEntry(currentParent) && !isLocatedEntry(candidateParent)) {
+        return false;
+    }
+    if (
+        isLocatedEntry(currentParent) &&
+        isLocatedEntry(candidateParent) &&
+        containsStrictly(
+            currentParent.start,
+            currentParent.end,
+            candidateParent.start,
+            candidateParent.end,
+        )
+    ) {
+        return true;
+    }
+    return hasAncestor(candidateParentKey, currentParentKey, entries);
 };
 
 // Check whether `potentialAncestorKey` is already reachable from `startKey` via `parentKey` links.
@@ -241,11 +349,24 @@ const resolveMixedNesting = (
                 const rawCandidates = entriesByReadableId.get(parentReadableId) ?? [];
                 const candidates = rawCandidates.filter((candidate) => candidate.key !== entry.key);
                 if (candidates.length === 1) {
+                    // `parentReadableId` comes directly from Babel's AST before bundling, so a
+                    // unique match is authoritative even when an instrumented parent uses a
+                    // line-only chunk source map (`column: 0`) while `entry` has exact AST columns.
                     resolvedParent = candidates[0];
                 } else if (candidates.length > 1) {
                     if (isLocatedEntry(entry)) {
                         const locatedCandidates = candidates.filter(isLocatedEntry);
-                        resolvedParent = findTightestEnclosing(locatedCandidates, entry);
+                        const tightest = findTightestEnclosing(
+                            locatedCandidates,
+                            entry,
+                            readableIdByKey,
+                        );
+                        const lineContaining = locatedCandidates.find(
+                            (candidate) =>
+                                candidate.start.line <= entry.start.line &&
+                                entry.end.line <= candidate.end.line,
+                        );
+                        resolvedParent = tightest ?? lineContaining ?? candidates[0];
                     } else {
                         resolvedParent = candidates[0];
                     }
@@ -253,7 +374,7 @@ const resolveMixedNesting = (
             }
 
             if (parentReadableId !== undefined && !resolvedParent && isLocatedEntry(entry)) {
-                resolvedParent = findTightestEnclosing(locatedEntries, entry);
+                resolvedParent = findTightestEnclosing(locatedEntries, entry, readableIdByKey);
             }
 
             if (resolvedParent && !hasAncestor(resolvedParent.key, entry.key, entryByKey)) {
@@ -266,7 +387,11 @@ const resolveMixedNesting = (
                 continue;
             }
 
-            const enclosingUninstrumented = findTightestEnclosing(locatedUninstrumented, entry);
+            const enclosingUninstrumented = findTightestEnclosing(
+                locatedUninstrumented,
+                entry,
+                readableIdByKey,
+            );
             if (!enclosingUninstrumented) {
                 continue;
             }
@@ -340,13 +465,30 @@ export const buildSymbolTable = (
         // Per function of the chunk, by index.
         const keys: (string | undefined)[] = [];
         const sourceFiles: (string | undefined)[] = [];
+        const chunkReadableIds: (string | undefined)[] = [];
 
-        // The closest enclosing function that's in the same file.
-        const getParentKey = (chunkFunction: ChunkFunction, sourceFile: string) => {
+        // The closest enclosing function in the same file that can genuinely contain this function.
+        const getParentKey = (
+            chunkFunction: ChunkFunction,
+            sourceFile: string,
+            readableId: string,
+        ) => {
             let parentIndex = chunkFunction.parentIndex;
             while (parentIndex !== undefined) {
-                if (sourceFiles[parentIndex] === sourceFile && keys[parentIndex]) {
-                    return keys[parentIndex];
+                const candidateKey = keys[parentIndex];
+                const candidateReadableId = chunkReadableIds[parentIndex];
+                if (
+                    sourceFiles[parentIndex] === sourceFile &&
+                    candidateKey !== undefined &&
+                    candidateReadableId !== undefined &&
+                    canEnclose(
+                        chunk.functions[parentIndex],
+                        candidateReadableId,
+                        chunkFunction,
+                        readableId,
+                    )
+                ) {
+                    return candidateKey;
                 }
                 parentIndex = chunk.functions[parentIndex].parentIndex;
             }
@@ -359,6 +501,7 @@ export const buildSymbolTable = (
                 unnamedFunctionIds.add(chunkFunction.functionId);
                 keys.push(undefined);
                 sourceFiles.push(undefined);
+                chunkReadableIds.push(undefined);
                 continue;
             }
 
@@ -367,6 +510,7 @@ export const buildSymbolTable = (
                 invalidReadableIds.add(readableId);
                 keys.push(undefined);
                 sourceFiles.push(undefined);
+                chunkReadableIds.push(undefined);
                 continue;
             }
 
@@ -376,13 +520,15 @@ export const buildSymbolTable = (
                 outsideModulePaths.add(sourceFile);
                 keys.push(undefined);
                 sourceFiles.push(undefined);
+                chunkReadableIds.push(undefined);
                 continue;
             }
 
             const key = getEntryKey(chunkFunction, sourceFile);
-            const parentKey = getParentKey(chunkFunction, sourceFile);
+            const parentKey = getParentKey(chunkFunction, sourceFile, readableId);
             keys.push(key);
             sourceFiles.push(sourceFile);
+            chunkReadableIds.push(readableId);
 
             if (chunk.debugId) {
                 const debugIds = fileChunkDebugIds.get(sourceFile) ?? new Set();
@@ -390,7 +536,8 @@ export const buildSymbolTable = (
                 fileChunkDebugIds.set(sourceFile, debugIds);
             }
 
-            if (!entries.has(key)) {
+            const existing = entries.get(key);
+            if (!existing) {
                 const entry: SymbolTableEntry = {
                     key,
                     functionId: chunkFunction.functionId,
@@ -406,6 +553,13 @@ export const buildSymbolTable = (
                 const list = instrumentedByReadableId.get(readableId) ?? [];
                 list.push(entry);
                 instrumentedByReadableId.set(readableId, list);
+            } else if (
+                parentKey !== undefined &&
+                parentKey !== existing.parentKey &&
+                shouldPreferParent(existing.parentKey, parentKey, entries) &&
+                !hasAncestor(parentKey, key, entries)
+            ) {
+                existing.parentKey = parentKey;
             }
         }
     }
