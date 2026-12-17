@@ -15,6 +15,9 @@ export type BuildModeTracker = {
     // Whether the current build wrote its output. Vite's worker builds only generate theirs, which
     // the build they run in writes. Always true for other bundlers.
     hasWrittenOutput: () => boolean;
+    // Object identity of the parent Vite build's resolved config (shared with its worker builds via
+    // `config.mainConfig`), used to isolate per-build worker metadata across concurrent builds.
+    getViteBuildOwner: () => object | undefined;
 };
 
 // Track whether the build is a one-off build, as opposed to watch mode or a dev server.
@@ -25,6 +28,7 @@ export const createBuildModeTracker = (): BuildModeTracker => {
     let hasViteBuildConfig = false;
     let isViteWorker = false;
     let hasWrittenOutput = true;
+    let viteBuildOwner: object | undefined;
 
     return {
         hooks: {
@@ -56,6 +60,12 @@ export const createBuildModeTracker = (): BuildModeTracker => {
                     // returns, which can be the build's own.
                     hasViteBuildConfig ||= !config.isWorker;
                     isViteWorker = config.isWorker && !hasViteBuildConfig;
+                    const mainConfig: unknown = Reflect.get(config, 'mainConfig');
+                    if (typeof mainConfig === 'object' && mainConfig !== null) {
+                        viteBuildOwner = mainConfig;
+                    } else if (!config.isWorker && mainConfig === null) {
+                        viteBuildOwner = config;
+                    }
                 },
                 buildStart() {
                     isContinuousBuild ||= this.meta.watchMode;
@@ -69,5 +79,6 @@ export const createBuildModeTracker = (): BuildModeTracker => {
         isOneOffBuild: () => !isContinuousBuild && !isCompilerWatching(),
         isViteWorker: () => isViteWorker,
         hasWrittenOutput: () => hasWrittenOutput,
+        getViteBuildOwner: () => viteBuildOwner,
     };
 };

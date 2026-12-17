@@ -54,4 +54,36 @@ describe('createBuildModeTracker', () => {
         const results = await runEsbuildBuilds(buildCount);
         expect(results).toEqual(expected);
     });
+
+    test('should share Vite build owner only when Vite exposes mainConfig', () => {
+        const resolveViteConfig = (
+            tracker: ReturnType<typeof createBuildModeTracker>,
+            config: Record<string, unknown>,
+        ) => {
+            const configResolved = tracker.hooks.vite?.configResolved;
+            if (typeof configResolved !== 'function') {
+                throw new Error('Expected vite.configResolved hook.');
+            }
+            Reflect.apply(configResolved, undefined, [config]);
+        };
+
+        const parentWithMainConfig = createBuildModeTracker();
+        const workerWithMainConfig = createBuildModeTracker();
+        const parentConfig = { command: 'build', isWorker: false, mainConfig: null };
+        resolveViteConfig(parentWithMainConfig, parentConfig);
+        resolveViteConfig(workerWithMainConfig, {
+            command: 'build',
+            isWorker: true,
+            mainConfig: parentConfig,
+        });
+        expect(parentWithMainConfig.getViteBuildOwner()).toBe(parentConfig);
+        expect(workerWithMainConfig.getViteBuildOwner()).toBe(parentConfig);
+
+        const parentWithoutMainConfig = createBuildModeTracker();
+        const workerWithoutMainConfig = createBuildModeTracker();
+        resolveViteConfig(parentWithoutMainConfig, { command: 'build', isWorker: false });
+        resolveViteConfig(workerWithoutMainConfig, { command: 'build', isWorker: true });
+        expect(parentWithoutMainConfig.getViteBuildOwner()).toBeUndefined();
+        expect(workerWithoutMainConfig.getViteBuildOwner()).toBeUndefined();
+    });
 });

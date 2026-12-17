@@ -260,7 +260,7 @@ describe('transformCode', () => {
             expect(validateSyntax(result.code, '/src/utils.ts')).toBeNull();
             expect(result.code).toContain('constructor(items) {let $dd_t;');
             expect(result.code).toContain('super(items.map((x) => {');
-            expect(result.code).toContain('?.({x},$dd_t)');
+            expect(result.code).toContain('?.([x],$dd_t)');
             expect(result.code).toContain('$dd_p0($dd_rv0,0,$dd_t)');
             expect(result.code).toContain('$dd_p0?.$ddt($dd_e,0,$dd_t)');
             expect(result.code).not.toContain('this');
@@ -294,7 +294,7 @@ describe('transformCode', () => {
             });
 
             expect(result.instrumentedCount).toBe(1);
-            expect(result.code).toContain('?.({x},this)');
+            expect(result.code).toContain('?.([x],this)');
             expect(result.code).not.toContain('let $dd_t');
         });
 
@@ -314,7 +314,7 @@ describe('transformCode', () => {
 
             expect(result.instrumentedCount).toBe(1);
             expect(result.skippedUnsupportedCount).toBe(1);
-            expect(result.code).toContain('?.({x},this)');
+            expect(result.code).toContain('?.([x],this)');
             expect(result.code).not.toContain('let $dd_t');
         });
     });
@@ -335,9 +335,9 @@ describe('transformCode', () => {
                     let start = 0;
                     for (let i = 0; i < match[1].length; i++) {
                         const ch = match[1][i];
-                        if (ch === '{') {
+                        if (ch === '{' || ch === '[') {
                             depth++;
-                        } else if (ch === '}') {
+                        } else if (ch === '}' || ch === ']') {
                             depth--;
                         } else if (ch === ',' && depth === 0) {
                             args.push(match[1].slice(start, i));
@@ -1052,14 +1052,18 @@ describe('transformCode', () => {
     });
 
     describe('local variable capture', () => {
-        it('should inline args and local captures', () => {
+        it('should inline positional args and local captures', () => {
             const result = transformCode({
                 ...BASE_OPTIONS,
                 code: 'function f(a, b) { const c = 1; return a + b + c; }',
             });
 
-            expect(result.code).toContain('?.({a,b},this)');
-            expect(result.code).toContain('$dd_p0($dd_rv0,{c})');
+            expect(result.code).toContain('?.([a,b],this)');
+            expect(result.code).toContain('$dd_p0($dd_rv0,[c])');
+            expect(result.functionVariables[hashFunctionId('src/utils.ts;f')]).toEqual({
+                params: ['a', 'b'],
+                locals: ['c'],
+            });
         });
 
         it('should omit local captures when there are no locals', () => {
@@ -1068,8 +1072,37 @@ describe('transformCode', () => {
                 code: 'function f(a, b) { return a + b; }',
             });
 
-            expect(result.code).toContain('?.({a,b},this)');
+            expect(result.code).toContain('?.([a,b],this)');
             expect(result.code).toContain('$dd_p0($dd_rv0)');
+            expect(result.functionVariables[hashFunctionId('src/utils.ts;f')]).toEqual({
+                params: ['a', 'b'],
+                locals: [],
+            });
+        });
+
+        it('should emit explicit empty arrays in functionVariables for zero-variable functions', () => {
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code: 'function noop() { return 1; }',
+            });
+
+            expect(result.functionVariables[hashFunctionId('src/utils.ts;noop')]).toEqual({
+                params: [],
+                locals: [],
+            });
+        });
+
+        it('should flatten destructured and rest parameters in declaration order across args and functionVariables', () => {
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code: 'function f({ a, b: renamed }, [c, ...rest], ...tail) { const out = a; return out; }',
+            });
+
+            expect(result.code).toContain('?.([a,renamed,c,rest,tail],this)');
+            expect(result.functionVariables[hashFunctionId('src/utils.ts;f')]).toEqual({
+                params: ['a', 'renamed', 'c', 'rest', 'tail'],
+                locals: ['out'],
+            });
         });
 
         it('should merge only reassigned parameters into the exit frame and throw args', () => {
@@ -1078,8 +1111,38 @@ describe('transformCode', () => {
                 code: 'function f(a, b) { const c = 1; a += c; return a + b; }',
             });
 
-            expect(result.code).toContain('$dd_p0($dd_rv0,{c,a})');
-            expect(result.code).toContain('$dd_p0?.$ddt($dd_e,{a})');
+            expect(result.code).toContain('$dd_p0($dd_rv0,[c,a])');
+            expect(result.code).toContain('$dd_p0?.$ddt($dd_e,[a])');
+        });
+
+        it('should use sparse array elisions for out-of-scope locals and unchanged parameters', () => {
+            const result = transformCode({
+                ...BASE_OPTIONS,
+                code: [
+                    'function f(a, b) {',
+                    '  if (a < 0) { b = 0; return b; }',
+                    '  let x = 1;',
+                    '  const y = 2;',
+                    '  if (a === 0) { return y; let x = 3; }',
+                    '  b = x + y;',
+                    '  return b;',
+                    '}',
+                ].join('\n'),
+            });
+
+            expect(validateSyntax(result.code, '/src/utils.ts')).toBeNull();
+            // Before x & y, only param index 1 (`b`) reassigned -> [,,,b] (2 locals + param 0 elided)
+            expect(result.code).toContain('$dd_p0(b,[,,,b])');
+            // Inside nested block where `x` is in TDZ, `y` is in scope, `b` reassigned -> [,y,,b]
+            expect(result.code).toContain('$dd_p0(y,[,y,,b])');
+            // Final return with both locals + reassigned `b` -> [x,y,,b]
+            expect(result.code).toContain('$dd_p0(b,[x,y,,b])');
+            // Throw args with only param index 1 (`b`) reassigned -> [,b]
+            expect(result.code).toContain('$dd_p0?.$ddt($dd_e,[,b])');
+            expect(result.functionVariables[hashFunctionId('src/utils.ts;f')]).toEqual({
+                params: ['a', 'b'],
+                locals: ['x', 'y'],
+            });
         });
 
         const typeScriptTargetCases = [
@@ -1115,7 +1178,7 @@ describe('transformCode', () => {
                     code: `function f(a?: any) { ${code} return a; }`,
                 });
 
-                expect(result.code.includes('$dd_p0(a,{a})')).toBe(expected);
+                expect(result.code.includes('$dd_p0(a,[a])')).toBe(expected);
             },
         );
 
@@ -2787,7 +2850,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function getTime() {let $dd_p0=${probeLookup('src/utils.ts;getTime')}?.(0,this);try{ const now = Date.now(); return $dd_p0?$dd_p0(now,{now}):now; }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function getTime() {let $dd_p0=${probeLookup('src/utils.ts;getTime')}?.(0,this);try{ const now = Date.now(); return $dd_p0?$dd_p0(now,[now]):now; }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -2798,7 +2861,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function add(a, b) {let $dd_p0=${probeLookup('src/utils.ts;add')}?.({a,b},this),$dd_rv0;try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function add(a, b) {let $dd_p0=${probeLookup('src/utils.ts;add')}?.([a,b],this),$dd_rv0;try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -2811,11 +2874,11 @@ describe('transformCode', () => {
             const id = hashFunctionId('src/utils.ts;add');
 
             expect(result.code).toBe(
-                `function add(a, b) {let $dd_p0=globalThis.$dd&&$dd.${id},$dd_rv0;if($dd_p0)$dd_p0=$dd_p0({a,b},this);try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw $dd_p0&&$dd_p0.$ddt($dd_e),$dd_e}}`,
+                `function add(a, b) {let $dd_p0=globalThis.$dd&&$dd.${id},$dd_rv0;if($dd_p0)$dd_p0=$dd_p0([a,b],this);try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw $dd_p0&&$dd_p0.$ddt($dd_e),$dd_e}}`,
             );
         });
 
-        it('should call the Exception Replay hook from the catch block when exceptionReplay is enabled', () => {
+        it('should call the Exception Replay hook with named arguments when exceptionReplay is enabled', () => {
             const result = transformCode({
                 ...BASE_OPTIONS,
                 exceptionReplay: true,
@@ -2824,7 +2887,7 @@ describe('transformCode', () => {
             const id = hashFunctionId('src/utils.ts;add');
 
             expect(result.code).toBe(
-                `function add(a, b) {let $dd_p0=${probeLookup('src/utils.ts;add')}?.({a,b},this),$dd_rv0;try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw globalThis.$dc?.${id}?.($dd_e,$dd_p0,{a,b},this),$dd_e}}`,
+                `function add(a, b) {let $dd_p0=${probeLookup('src/utils.ts;add')}?.([a,b],this),$dd_rv0;try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw globalThis.$dc?.${id}?.($dd_e,$dd_p0,{a,b},this),$dd_e}}`,
             );
         });
 
@@ -2847,7 +2910,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function add(a, b) {let $dd_p0=${probeLookup('src/utils.ts;add')}?.({a,b},this);try{ const sum = a + b; return $dd_p0?$dd_p0(sum,{sum}):sum; }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function add(a, b) {let $dd_p0=${probeLookup('src/utils.ts;add')}?.([a,b],this);try{ const sum = a + b; return $dd_p0?$dd_p0(sum,[sum]):sum; }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -2858,7 +2921,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function f(flag) {let $dd_p0=${probeLookup('src/utils.ts;f')}?.({flag},this);try{ if (flag) { return $dd_p0?$dd_p0(1):1; } const later = 2; return $dd_p0?$dd_p0(later,{later}):later; }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function f(flag) {let $dd_p0=${probeLookup('src/utils.ts;f')}?.([flag],this);try{ if (flag) { return $dd_p0?$dd_p0(1):1; } const later = 2; return $dd_p0?$dd_p0(later,[later]):later; }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -2869,7 +2932,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function f() {let $dd_p0=${probeLookup('src/utils.ts;f')}?.(0,this);try{ let a = 1; if (a) { return $dd_p0?.(); let a = 2; return $dd_p0?$dd_p0(a,{a}):a; } ;$dd_p0?.(void 0,{a});}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function f() {let $dd_p0=${probeLookup('src/utils.ts;f')}?.(0,this);try{ let a = 1; if (a) { return $dd_p0?.(); let a = 2; return $dd_p0?$dd_p0(a,[a]):a; } ;$dd_p0?.(void 0,[a]);}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -2880,7 +2943,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `const double = (x) => {let $dd_p0=${probeLookup('src/utils.ts;double')}?.({x},this),$dd_rv0;try{return($dd_rv0=x * 2,$dd_p0?$dd_p0($dd_rv0):$dd_rv0)}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}};`,
+                `const double = (x) => {let $dd_p0=${probeLookup('src/utils.ts;double')}?.([x],this),$dd_rv0;try{return($dd_rv0=x * 2,$dd_p0?$dd_p0($dd_rv0):$dd_rv0)}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}};`,
             );
         });
 
@@ -2891,7 +2954,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `const getObj = (x) => {let $dd_p0=${probeLookup('src/utils.ts;getObj')}?.({x},this),$dd_rv0;try{return($dd_rv0={key: x},$dd_p0?$dd_p0($dd_rv0):$dd_rv0)}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}};`,
+                `const getObj = (x) => {let $dd_p0=${probeLookup('src/utils.ts;getObj')}?.([x],this),$dd_rv0;try{return($dd_rv0={key: x},$dd_p0?$dd_p0($dd_rv0):$dd_rv0)}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}};`,
             );
         });
 
@@ -2913,7 +2976,7 @@ describe('transformCode', () => {
                     'class A {}',
                     'class B extends A {',
                     '  constructor(items) {let $dd_t;',
-                    `    ($dd_t=super(items.map((x) => {let $dd_p0=${probeLookup('src/utils.ts;B.constructor/<anonymous>')}?.({x},$dd_t),$dd_rv0;try{return($dd_rv0=x * 2,$dd_p0?$dd_p0($dd_rv0,0,$dd_t):$dd_rv0)}catch($dd_e){throw $dd_p0?.$ddt($dd_e,0,$dd_t),$dd_e}})));`,
+                    `    ($dd_t=super(items.map((x) => {let $dd_p0=${probeLookup('src/utils.ts;B.constructor/<anonymous>')}?.([x],$dd_t),$dd_rv0;try{return($dd_rv0=x * 2,$dd_p0?$dd_p0($dd_rv0,0,$dd_t):$dd_rv0)}catch($dd_e){throw $dd_p0?.$ddt($dd_e,0,$dd_t),$dd_e}})));`,
                     '  }',
                     '}',
                 ),
@@ -2954,7 +3017,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function log(msg) {let $dd_p0=${probeLookup('src/utils.ts;log')}?.({msg},this);try{ console.log(msg); ;$dd_p0?.();}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function log(msg) {let $dd_p0=${probeLookup('src/utils.ts;log')}?.([msg],this);try{ console.log(msg); ;$dd_p0?.();}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -2965,7 +3028,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function abs(x) {let $dd_p0=${probeLookup('src/utils.ts;abs')}?.({x},this);try{ if (x < 0) { return $dd_p0?$dd_p0(-x):-x; } return $dd_p0?$dd_p0(x):x; }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function abs(x) {let $dd_p0=${probeLookup('src/utils.ts;abs')}?.([x],this);try{ if (x < 0) { return $dd_p0?$dd_p0(-x):-x; } return $dd_p0?$dd_p0(x):x; }catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -2976,7 +3039,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function earlyExit(x) {let $dd_p0=${probeLookup('src/utils.ts;earlyExit')}?.({x},this);try{ if (!x) { return $dd_p0?.(); } console.log(x); ;$dd_p0?.();}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function earlyExit(x) {let $dd_p0=${probeLookup('src/utils.ts;earlyExit')}?.([x],this);try{ if (!x) { return $dd_p0?.(); } console.log(x); ;$dd_p0?.();}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -2987,7 +3050,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toBe(
-                `function earlyExit(x) {let $dd_p0=${probeLookup('src/utils.ts;earlyExit')}?.({x},this);try{ if (!x) return $dd_p0?.(); console.log(x); ;$dd_p0?.();}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
+                `function earlyExit(x) {let $dd_p0=${probeLookup('src/utils.ts;earlyExit')}?.([x],this);try{ if (!x) return $dd_p0?.(); console.log(x); ;$dd_p0?.();}catch($dd_e){throw $dd_p0?.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -3007,7 +3070,7 @@ describe('transformCode', () => {
 
             expect(normalizeCode(result.code)).toBe(
                 normalizeCode(
-                    `function sign(x) {let $dd_p0=${probeLookup('src/utils.ts;sign')}?.({x},this);try{`,
+                    `function sign(x) {let $dd_p0=${probeLookup('src/utils.ts;sign')}?.([x],this);try{`,
                     '  if (x > 0) {',
                     '    return $dd_p0?$dd_p0(1):1;',
                     '  } else {',

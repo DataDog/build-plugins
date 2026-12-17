@@ -16,6 +16,8 @@ export type SymDbScope = {
     end_line?: number;
     language_specifics?: {
         function_id?: string;
+        param_names?: string[];
+        local_names?: string[];
         chunk_debug_ids?: string[];
     };
     scopes?: SymDbScope[];
@@ -62,7 +64,11 @@ const toFunctionScope = (
         scope.end_line = entry.end.line;
     }
 
-    scope.language_specifics = { function_id: entry.functionId };
+    scope.language_specifics = {
+        function_id: entry.functionId,
+        ...(entry.paramNames !== undefined ? { param_names: entry.paramNames } : {}),
+        ...(entry.localNames !== undefined ? { local_names: entry.localNames } : {}),
+    };
 
     if (children.length > 0) {
         scope.scopes = children.map((child) => toFunctionScope(child, childrenByParentKey));

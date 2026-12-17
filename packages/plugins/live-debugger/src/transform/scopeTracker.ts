@@ -121,6 +121,13 @@ export function getReassignedParameterNames(
     return reassigned;
 }
 
+export interface FunctionVariables {
+    params: string[];
+    locals: string[];
+}
+
+export type FunctionVariablesMap = Record<string, FunctionVariables>;
+
 export interface LocalVariableTemporalDeadZone {
     start: number;
     end: number;
@@ -137,13 +144,15 @@ export function getParameterNames(
     typesModule: BabelTypesModule,
 ): string[] {
     const variables: string[] = [];
+    const seen = new Set<string>();
 
     for (const param of functionNode.params) {
         for (const name of getPatternIdentifiers(param, typesModule)) {
             // TypeScript's `this` parameter (e.g. `fn(this: Type)`) is not
-            // a real parameter and `this` can't be used as a shorthand
-            // property name in object literals.
-            if (name !== 'this') {
+            // a real parameter, and sloppy-mode duplicate parameter names bind
+            // one slot in declaration order.
+            if (name !== 'this' && !seen.has(name)) {
+                seen.add(name);
                 variables.push(name);
             }
         }
@@ -172,6 +181,8 @@ export function getLocalVariableDeclarations(
                 ? functionNode.id.name
                 : '';
 
+        const seen = new Set<string>();
+
         for (const stmt of functionNode.body.body) {
             if (typesModule.isVariableDeclaration(stmt)) {
                 const declarationEnd = stmt.end;
@@ -181,7 +192,8 @@ export function getLocalVariableDeclarations(
 
                 for (const decl of stmt.declarations) {
                     for (const name of getPatternIdentifiers(decl.id, typesModule)) {
-                        if (!paramSet.has(name) && name !== functionName) {
+                        if (!paramSet.has(name) && name !== functionName && !seen.has(name)) {
+                            seen.add(name);
                             variables.push({
                                 name,
                                 declarationEnd,

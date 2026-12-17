@@ -9,6 +9,7 @@ import path from 'path';
 import { SYMBOL_TABLE_MAX_PART_BYTES, SYMBOL_TABLE_PATH_ENV } from '../constants';
 import { getRepositoryRoot } from '../paths';
 import { isInsideDirectory } from '../transform/functionIdPath';
+import type { FunctionVariables } from '../transform/scopeTracker';
 import type { LiveDebuggerOptionsWithDefaults } from '../types';
 
 import { createBuildModeTracker } from './build-mode';
@@ -30,6 +31,8 @@ type GenerateSymbolTableArgs = {
     buildRoot: string;
     // The readable ID of each function ID that the build's modules kept.
     readableIds: ReadonlyMap<string, string>;
+    // Ordered parameter and local variable names per function ID that the build's modules kept.
+    functionVariables?: ReadonlyMap<string, FunctionVariables>;
     log: Logger;
 };
 
@@ -50,6 +53,7 @@ export const generateSymbolTable = async ({
     outputs,
     buildRoot,
     readableIds,
+    functionVariables,
     log,
 }: GenerateSymbolTableArgs): Promise<SymbolTable | undefined> => {
     // Outside a git repository, readable ID paths are relative to the build root instead.
@@ -90,6 +94,7 @@ export const generateSymbolTable = async ({
     const { table, outsideModulePaths, unnamedFunctionIds, invalidReadableIds } = buildSymbolTable(
         chunks,
         readableIds,
+        functionVariables,
     );
 
     if (chunksWithoutSourceMap > 0) {
@@ -211,6 +216,7 @@ export const getSymbolTablePlugin = (
         bundlerName: context.bundler.name,
         isTableNeeded: () => isTableBuild() && ('settings' in uploadSetup || Boolean(dumpPath)),
         isViteWorkerBuild: () => buildMode.isOneOffBuild() && buildMode.isViteWorker(),
+        getViteBuildOwner: buildMode.getViteBuildOwner,
         isInstrumented,
     });
 
@@ -261,11 +267,13 @@ export const getSymbolTablePlugin = (
         let table: SymbolTable | undefined;
         let payload: SymbolTablePayload | undefined;
         const collectedReadableIds = readableIdStore.getReadableIds();
+        const collectedFunctionVariables = readableIdStore.getFunctionVariables();
         try {
             table = await generateSymbolTable({
                 outputs: report.outputs ?? [],
                 buildRoot: context.buildRoot,
                 readableIds: collectedReadableIds,
+                functionVariables: collectedFunctionVariables,
                 log,
             });
             payload = table && serializeSymbolTable(table, pluginOptions.version);
