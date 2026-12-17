@@ -11,7 +11,10 @@ import { CanaryCommandError, runCheckedCommand, withRetries } from './runner';
 import type { CommandResult, RunCommand, TargetRepository } from './types';
 
 const COMMIT_PATTERN = /^[0-9a-f]{40}$/;
-const COMMIT_TIME_PATTERN = /^\d+$/;
+// How deep the first fetch after the tip goes when the tip is too new. Chatwoot,
+// the busiest public target, had 56 commits on its branch's first-parent history
+// in the 3 days before 2026-12-17, so one fetch usually reaches the commit.
+const FIRST_HISTORY_DEPTH = 64;
 
 export type CheckoutRef = {
     // Branch or full commit SHA to fetch.
@@ -69,8 +72,8 @@ const assertEmptyDirectory = async (root: string): Promise<void> => {
 
 // Fetches as little history as it can, so even very large repositories check out
 // quickly: one commit, unless committedBefore is set and the tip is newer. Then it
-// also fetches the history since committedBefore, and one more commit on each path,
-// which reaches the newest older commit. Works with a branch name or a full commit SHA.
+// fetches the tip again, deeper each time, until its first-parent history reaches
+// a commit made before committedBefore. Works with a branch name or a full commit SHA.
 export const checkoutTarget = async ({
     committedBefore,
     networkRetryDelaysMs,
@@ -107,41 +110,54 @@ export const checkoutTarget = async ({
 
     const remoteUrl = `https://github.com/${repository.name}.git`;
     const authEnvironment = getGitAuthEnvironment(token);
-    const fetchRef = (args: string[], label: string): Promise<CommandResult> => {
-        return withRetries(
-            () => runGit(['fetch', ...args, '--no-tags', 'origin', ref], label, authEnvironment),
-            networkRetryDelaysMs,
-        );
+    const fetchCommits = (
+        fetchRef: string,
+        depth: number,
+        label: string,
+    ): Promise<CommandResult> => {
+        const fetchArgs = ['fetch', '--depth', String(depth), '--no-tags', 'origin', fetchRef];
+        return withRetries(() => runGit(fetchArgs, label, authEnvironment), networkRetryDelaysMs);
     };
 
-    // Finds the newest commit on ref's first-parent history made before cutoff.
-    // Git can't fetch the history since a time that's after the tip, so it only
-    // does when the tip is newer.
-    const findCommitBefore = async (cutoff: Date): Promise<string> => {
-        const since = cutoff.toISOString();
-        const tipTime = await runGit(
-            ['log', '-1', '--format=%ct', 'FETCH_HEAD'],
-            `read the time of ${repository.name} ${ref}`,
-        );
-        const tipSeconds = tipTime.output.trim();
-        if (!COMMIT_TIME_PATTERN.test(tipSeconds)) {
-            throw new CanaryCommandError(
-                `Could not read the commit time of ${repository.name} ${ref}: ${tipSeconds}`,
-            );
-        }
-        if (Number(tipSeconds) * 1_000 > cutoff.getTime()) {
-            await fetchRef(
-                [`--shallow-since=${since}`],
-                `fetch ${repository.name} ${ref} since ${since}`,
-            );
-            await fetchRef(['--deepen=1'], `fetch ${repository.name} ${ref} before ${since}`);
-        }
+    const findFirstParentBefore = async (
+        tip: string,
+        since: string,
+    ): Promise<string | undefined> => {
         const found = await runGit(
-            ['log', '--first-parent', '-1', `--before=${since}`, '--format=%H', 'FETCH_HEAD'],
+            ['log', '--first-parent', '-1', `--before=${since}`, '--format=%H', tip],
             `find the newest commit of ${repository.name} ${ref} before ${since}`,
         );
         const commit = found.output.trim();
-        if (!COMMIT_PATTERN.test(commit)) {
+        return COMMIT_PATTERN.test(commit) ? commit : undefined;
+    };
+
+    const isShallow = async (): Promise<boolean> => {
+        const result = await runGit(
+            ['rev-parse', '--is-shallow-repository'],
+            `check whether ${repository.name} ${ref} has more history`,
+        );
+        return result.output.trim() === 'true';
+    };
+
+    // Finds the newest commit on the fetched tip's first-parent history made before
+    // cutoff. It fetches the tip by its SHA, so the branch moving in the meantime
+    // doesn't matter. An absolute depth counts commits along every path from the
+    // tip, so a merge whose other parent is old doesn't cut its first parent off.
+    const findCommitBefore = async (cutoff: Date): Promise<string> => {
+        const since = cutoff.toISOString();
+        const fetched = await runGit(
+            ['rev-parse', 'FETCH_HEAD'],
+            `resolve ${repository.name} ${ref}`,
+        );
+        const tip = fetched.output.trim();
+        let commit = await findFirstParentBefore(tip, since);
+        let depth = FIRST_HISTORY_DEPTH;
+        while (!commit && (await isShallow())) {
+            await fetchCommits(tip, depth, `fetch ${depth} commits of ${repository.name} ${ref}`);
+            depth *= 2;
+            commit = await findFirstParentBefore(tip, since);
+        }
+        if (!commit) {
             throw new CanaryCommandError(
                 `${repository.name} ${ref} has no commit from before ${since}.`,
             );
@@ -151,7 +167,7 @@ export const checkoutTarget = async ({
 
     await runGit(['init', '--quiet'], 'initialize target checkout');
     await runGit(['remote', 'add', 'origin', remoteUrl], 'add target remote');
-    await fetchRef(['--depth', '1'], `fetch ${repository.name} ${ref}`);
+    await fetchCommits(ref, 1, `fetch ${repository.name} ${ref}`);
     const commit = committedBefore ? await findCommitBefore(committedBefore) : 'FETCH_HEAD';
     await runGit(['checkout', '--quiet', '--detach', commit], `check out ${ref}`);
     const revision = await runGit(['rev-parse', 'HEAD'], 'resolve target commit');

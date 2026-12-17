@@ -19,7 +19,8 @@ import type { CommandSpec, RunCommand, TargetRepository } from './types';
 
 const TEST_ROOT = path.resolve(os.tmpdir(), `build-plugins-canary-checkout-${process.pid}`);
 const CHECKOUT_ROOT = path.resolve(TEST_ROOT, 'checkout');
-const ORIGIN_ROOT = path.resolve(TEST_ROOT, 'origin');
+// Outside TEST_ROOT, so the commit-age tests share one origin.
+const ORIGIN_ROOT = path.resolve(os.tmpdir(), `build-plugins-canary-origin-${process.pid}`);
 const REPOSITORY: TargetRepository = {
     name: 'example/app',
     branch: 'main',
@@ -52,26 +53,40 @@ const runOriginGit = (args: string[], date?: string): string => {
     return output.trim();
 };
 
-const commitToOrigin = (message: string, date: string): string => {
+const commitToOrigin = (message: string, date: string): void => {
     runOriginGit(['commit', '--quiet', '--allow-empty', '-m', message], date);
-    return runOriginGit(['rev-parse', 'HEAD']);
 };
 
-// Main's first-parent history: old, beforeCutoff, afterCutoff, a merge, tip. The
-// merged branch has a commit from before 2026-01-06 that is newer than beforeCutoff.
-const createOrigin = async (): Promise<Record<string, string>> => {
+// More than the 64 commits of the first fetch after the tip, so the checkout
+// needs a second one.
+const COMMITS_AFTER_CUTOFF = 70;
+
+type OriginCommits = {
+    beforeCutoff: string;
+    tip: string;
+};
+
+// Main's first-parent history: old, beforeCutoff, COMMITS_AFTER_CUTOFF commits
+// after the 2026-01-06 cutoff, a merge and tip. The merged branch only has a
+// commit from before the cutoff that is newer than beforeCutoff.
+const createOrigin = async (): Promise<OriginCommits> => {
     await mkdir(ORIGIN_ROOT);
     runOriginGit(['init', '--quiet', '--initial-branch', 'main']);
-    const old = commitToOrigin('old', '2026-01-01T00:00:00Z');
-    const beforeCutoff = commitToOrigin('before the cutoff', '2026-01-05T00:00:00Z');
+    commitToOrigin('old', '2026-01-01T00:00:00Z');
+    commitToOrigin('before the cutoff', '2026-01-05T00:00:00Z');
+    const beforeCutoff = runOriginGit(['rev-parse', 'HEAD']);
     runOriginGit(['checkout', '--quiet', '-b', 'feature']);
-    const mergedBeforeCutoff = commitToOrigin('merged, before the cutoff', '2026-01-05T12:00:00Z');
-    commitToOrigin('merged, after the cutoff', '2026-01-08T00:00:00Z');
+    commitToOrigin('merged, before the cutoff', '2026-01-05T12:00:00Z');
     runOriginGit(['checkout', '--quiet', 'main']);
-    commitToOrigin('after the cutoff', '2026-01-07T00:00:00Z');
+    for (let index = 1; index <= COMMITS_AFTER_CUTOFF; index += 1) {
+        const dateMs = Date.UTC(2026, 0, 7, 0, index);
+        const date = new Date(dateMs).toISOString();
+        commitToOrigin(`after the cutoff ${index}`, date);
+    }
     runOriginGit(['merge', '--quiet', '--no-ff', '-m', 'merge', 'feature'], '2026-01-09T00:00:00Z');
-    const tip = commitToOrigin('tip', '2026-01-10T00:00:00Z');
-    return { beforeCutoff, mergedBeforeCutoff, old, tip };
+    commitToOrigin('tip', '2026-01-10T00:00:00Z');
+    const tip = runOriginGit(['rev-parse', 'HEAD']);
+    return { beforeCutoff, tip };
 };
 
 // Runs real git commands, with the GitHub URL of REPOSITORY pointing to ORIGIN_ROOT.
@@ -208,35 +223,64 @@ describe('canary checkout', () => {
         await expect(promise).rejects.toThrow('is not empty');
         expect(runCommand).not.toHaveBeenCalled();
     });
-    const commitAgeCases = [
-        {
-            description:
-                'check out the newest commit before the cutoff on the first-parent history',
-            committedBefore: '2026-01-06T00:00:00.000Z',
-            expectedCommit: 'beforeCutoff',
-            expectedFetches: [
-                '--depth 1',
-                '--shallow-since=2026-01-06T00:00:00.000Z',
-                '--deepen=1',
-            ],
-        },
-        {
-            description: 'check out the tip without fetching more history when it is old enough',
-            committedBefore: '2026-01-11T00:00:00.000Z',
-            expectedCommit: 'tip',
-            expectedFetches: ['--depth 1'],
-        },
-    ];
 
-    test.each(commitAgeCases)(
-        'should $description',
-        async ({ committedBefore, expectedCommit, expectedFetches }) => {
-            const commits = await createOrigin();
-            const specs: CommandSpec[] = [];
-            const runCommand = createLocalGitRunner(specs);
-            const cutoff = new Date(committedBefore);
+    describe('on the tracked branch', () => {
+        let commits: OriginCommits;
 
-            const commit = await checkoutTarget({
+        beforeAll(async () => {
+            await rm(ORIGIN_ROOT);
+            commits = await createOrigin();
+        });
+
+        afterAll(async () => {
+            await rm(ORIGIN_ROOT);
+        });
+
+        const commitAgeCases = [
+            {
+                description:
+                    'fetch deeper until the first-parent history reaches a commit before the cutoff',
+                committedBefore: '2026-01-06T00:00:00.000Z',
+                expectedCommit: 'beforeCutoff' as const,
+                expectedFetches: ['--depth 1', '--depth 64', '--depth 128'],
+            },
+            {
+                description:
+                    'check out the tip without fetching more history when it is old enough',
+                committedBefore: '2026-01-11T00:00:00.000Z',
+                expectedCommit: 'tip' as const,
+                expectedFetches: ['--depth 1'],
+            },
+        ];
+
+        test.each(commitAgeCases)(
+            'should $description',
+            async ({ committedBefore, expectedCommit, expectedFetches }) => {
+                const specs: CommandSpec[] = [];
+                const runCommand = createLocalGitRunner(specs);
+                const cutoff = new Date(committedBefore);
+
+                const commit = await checkoutTarget({
+                    committedBefore: cutoff,
+                    networkRetryDelaysMs: [],
+                    ref: 'main',
+                    repository: REPOSITORY,
+                    root: CHECKOUT_ROOT,
+                    runCommand,
+                    token: undefined,
+                });
+
+                const fetchArgs = getFetchArgs(specs);
+                expect(commit).toBe(commits[expectedCommit]);
+                expect(fetchArgs).toEqual(expectedFetches);
+            },
+        );
+
+        test('should fail when the whole branch is newer than the cutoff', async () => {
+            const runCommand = createLocalGitRunner([]);
+            const cutoff = new Date('2025-12-01T00:00:00.000Z');
+
+            const promise = checkoutTarget({
                 committedBefore: cutoff,
                 networkRetryDelaysMs: [],
                 ref: 'main',
@@ -246,30 +290,10 @@ describe('canary checkout', () => {
                 token: undefined,
             });
 
-            const fetchArgs = getFetchArgs(specs);
-            expect(commit).toBe(commits[expectedCommit]);
-            expect(fetchArgs).toEqual(expectedFetches);
-        },
-    );
-
-    test('should fail when the branch has no commit from before the cutoff', async () => {
-        await createOrigin();
-        const runCommand = createLocalGitRunner([]);
-        const cutoff = new Date('2025-12-01T00:00:00.000Z');
-
-        const promise = checkoutTarget({
-            committedBefore: cutoff,
-            networkRetryDelaysMs: [],
-            ref: 'main',
-            repository: REPOSITORY,
-            root: CHECKOUT_ROOT,
-            runCommand,
-            token: undefined,
+            await expect(promise).rejects.toThrow(
+                'example/app main has no commit from before 2025-12-01T00:00:00.000Z.',
+            );
         });
-
-        await expect(promise).rejects.toThrow(
-            'example/app main has no commit from before 2025-12-01T00:00:00.000Z.',
-        );
     });
 
     test('should resolve the commit of an existing checkout without fetching', async () => {

@@ -499,7 +499,7 @@ class CanaryCheckout extends Command {
             if (committedBefore) {
                 const cutoff = committedBefore.toISOString();
                 this.context.stdout.write(
-                    `[Canary] It's the newest commit from before ${cutoff}. Newer commits can pin package versions that Datadog's npm mirror still holds back. Pass --ref ${ref} for the tip.\n`,
+                    `[Canary] It's the newest commit from before ${cutoff}. Newer commits can pin package versions that Datadog's npm mirror still holds back. For the tip, pass --ref ${ref}, or set CANARY_TARGET_REF in build-plugins-ci.\n`,
                 );
             }
             this.context.stdout.write(
