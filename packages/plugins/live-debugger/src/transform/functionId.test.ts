@@ -554,32 +554,48 @@ describe('parseFunctionId', () => {
         {
             description: 'split a top-level function ID',
             input: 'src/utils.js;add',
-            expected: { modulePath: 'src/utils.js', name: 'add' },
+            expected: { modulePath: 'src/utils.js', name: 'add', qualifiedName: 'add' },
         },
         {
             description: 'keep the class of a class member',
             input: 'src/cart.js;Cart.size:get',
-            expected: { modulePath: 'src/cart.js', name: 'Cart.size:get' },
+            expected: {
+                modulePath: 'src/cart.js',
+                name: 'Cart.size:get',
+                qualifiedName: 'Cart.size:get',
+            },
         },
         {
             description: 'keep the class of a private method',
             input: 'src/cart.js;Cart.#secret',
-            expected: { modulePath: 'src/cart.js', name: 'Cart.#secret' },
+            expected: {
+                modulePath: 'src/cart.js',
+                name: 'Cart.#secret',
+                qualifiedName: 'Cart.#secret',
+            },
         },
         {
-            description: 'drop the names of the functions around the function',
+            description: 'drop the names of the functions around the function from its name only',
             input: 'src/cart.js;Cart.total/doubleAll/<anonymous>',
-            expected: { modulePath: 'src/cart.js', name: '<anonymous>' },
+            expected: {
+                modulePath: 'src/cart.js',
+                name: '<anonymous>',
+                qualifiedName: 'Cart.total/doubleAll/<anonymous>',
+            },
         },
         {
-            description: 'drop the duplicate suffix',
+            description: 'drop the duplicate suffix from the name only',
             input: 'src/cart.js;render#1/double#2',
-            expected: { modulePath: 'src/cart.js', name: 'double' },
+            expected: {
+                modulePath: 'src/cart.js',
+                name: 'double',
+                qualifiedName: 'render#1/double#2',
+            },
         },
         {
             description: 'keep separators that are part of the function name',
             input: 'src/utils.js;get;user',
-            expected: { modulePath: 'src/utils.js', name: 'get;user' },
+            expected: { modulePath: 'src/utils.js', name: 'get;user', qualifiedName: 'get;user' },
         },
         {
             description: 'reject an ID without a module path',

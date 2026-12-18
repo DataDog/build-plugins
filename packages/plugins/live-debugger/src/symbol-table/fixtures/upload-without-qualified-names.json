@@ -1,0 +1,224 @@
+{
+    "service": "fixture-service",
+    "version": "1.0.0",
+    "language": "browser",
+    "upload_id": "00000000-0000-4000-8000-000000000000",
+    "batch_num": 1,
+    "final": true,
+    "chunk_debug_ids": [
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+        "33333333-3333-4333-8333-333333333333"
+    ],
+    "scopes": [
+        {
+            "scope_type": "MODULE",
+            "name": "app/src/Widget.vue",
+            "source_file": "app/src/Widget.vue",
+            "language_specifics": {
+                "chunk_debug_ids": [
+                    "22222222-2222-4222-8222-222222222222",
+                    "33333333-3333-4333-8333-333333333333"
+                ]
+            },
+            "scopes": [
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "<anonymous>",
+                    "source_file": "app/src/Widget.vue",
+                    "start_line": 3,
+                    "end_line": 5,
+                    "language_specifics": {
+                        "function_id": "Vi34tJe5QrwG",
+                        "instrumented": true
+                    }
+                },
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "<anonymous>",
+                    "source_file": "app/src/Widget.vue",
+                    "start_line": 10,
+                    "end_line": 12,
+                    "language_specifics": {
+                        "function_id": "Vi34tJe5QrwG",
+                        "instrumented": true
+                    }
+                }
+            ]
+        },
+        {
+            "scope_type": "MODULE",
+            "name": "app/src/names.js",
+            "source_file": "app/src/names.js",
+            "language_specifics": {
+                "chunk_debug_ids": [
+                    "11111111-1111-4111-8111-111111111111"
+                ]
+            },
+            "scopes": [
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "load",
+                    "source_file": "app/src/names.js",
+                    "start_line": 1,
+                    "end_line": 11,
+                    "language_specifics": {
+                        "function_id": "h02FtL8_KgdG",
+                        "instrumented": true
+                    },
+                    "scopes": [
+                        {
+                            "scope_type": "FUNCTION",
+                            "name": "<anonymous>",
+                            "source_file": "app/src/names.js",
+                            "start_line": 2,
+                            "end_line": 7,
+                            "language_specifics": {
+                                "function_id": "PILcCmHHwTnq",
+                                "instrumented": true
+                            },
+                            "scopes": [
+                                {
+                                    "scope_type": "FUNCTION",
+                                    "name": "log",
+                                    "source_file": "app/src/names.js",
+                                    "start_line": 3,
+                                    "end_line": 5,
+                                    "language_specifics": {
+                                        "function_id": "giAF38uJ6z_F",
+                                        "instrumented": true
+                                    }
+                                }
+                            ]
+                        },
+                        {
+                            "scope_type": "FUNCTION",
+                            "name": "<anonymous>",
+                            "source_file": "app/src/names.js",
+                            "start_line": 8,
+                            "end_line": 10,
+                            "language_specifics": {
+                                "function_id": "SQUauSNIwP5J",
+                                "instrumented": true
+                            }
+                        }
+                    ]
+                },
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "render",
+                    "source_file": "app/src/names.js",
+                    "start_line": 13,
+                    "end_line": 18,
+                    "language_specifics": {
+                        "function_id": "MDiIizTprF5m",
+                        "instrumented": true
+                    },
+                    "scopes": [
+                        {
+                            "scope_type": "FUNCTION",
+                            "name": "wrap",
+                            "source_file": "app/src/names.js",
+                            "start_line": 14,
+                            "end_line": 16,
+                            "language_specifics": {
+                                "function_id": "4V6L07EVAmWV",
+                                "instrumented": true
+                            }
+                        }
+                    ]
+                },
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "Cart.constructor",
+                    "source_file": "app/src/names.js",
+                    "start_line": 21,
+                    "end_line": 26,
+                    "language_specifics": {
+                        "instrumented": false
+                    },
+                    "scopes": [
+                        {
+                            "scope_type": "FUNCTION",
+                            "name": "this.size",
+                            "source_file": "app/src/names.js",
+                            "start_line": 23,
+                            "end_line": 25,
+                            "language_specifics": {
+                                "function_id": "18WuuWGJh6fn",
+                                "instrumented": true
+                            }
+                        }
+                    ]
+                },
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "Cart.total",
+                    "source_file": "app/src/names.js",
+                    "start_line": 28,
+                    "end_line": 32,
+                    "language_specifics": {
+                        "function_id": "3B2ve6HiBhvw",
+                        "instrumented": true
+                    },
+                    "scopes": [
+                        {
+                            "scope_type": "FUNCTION",
+                            "name": "<anonymous>",
+                            "source_file": "app/src/names.js",
+                            "start_line": 29,
+                            "end_line": 31,
+                            "language_specifics": {
+                                "function_id": "YDpi0vvx8IdI",
+                                "instrumented": true
+                            }
+                        }
+                    ]
+                },
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "Cart.count:get",
+                    "source_file": "app/src/names.js",
+                    "start_line": 34,
+                    "end_line": 36,
+                    "language_specifics": {
+                        "function_id": "5EvREGbsBbG7",
+                        "instrumented": true
+                    }
+                },
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "Cart.create",
+                    "source_file": "app/src/names.js",
+                    "start_line": 38,
+                    "end_line": 40,
+                    "language_specifics": {
+                        "function_id": "zWyr_3YxENJ4",
+                        "instrumented": true
+                    }
+                },
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "now",
+                    "source_file": "app/src/names.js",
+                    "start_line": 44,
+                    "end_line": 46,
+                    "language_specifics": {
+                        "function_id": "hYIeKKMf-AYr",
+                        "instrumented": true
+                    }
+                },
+                {
+                    "scope_type": "FUNCTION",
+                    "name": "ids",
+                    "source_file": "app/src/names.js",
+                    "start_line": 49,
+                    "end_line": 51,
+                    "language_specifics": {
+                        "instrumented": false
+                    }
+                }
+            ]
+        }
+    ]
+}
