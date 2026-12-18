@@ -16,6 +16,16 @@ import {
 export const BACKEND_FUNCTION_ALIAS = '__ddBackendFunction';
 
 /**
+ * A triggered run (a Workflow Automation trigger, through the datadog-apps-function template) gets
+ * the app's context in $.Variables.datadogApps rather than at the top of $, so the function step can
+ * also see the event in $.Trigger. Lifting it keeps every triggered and app call on one contract.
+ */
+export const TRIGGERED_RUN_CONTEXT_SNIPPET = `\
+    if ($.Variables?.datadogApps) {
+        $ = { ...$, ...$.Variables.datadogApps };
+    }`;
+
+/**
  * Generate the virtual entry source for a backend function.
  * The host bundler resolves imports, so no export-stripping is needed.
  * `hasConnectionLabelsHelper` is whether action-catalog's connection label helper loaded.
@@ -47,6 +57,7 @@ export function generateVirtualEntryContent(
     lines.push('');
     lines.push('/** @param {import("./context.types").Context} $ */');
     lines.push('export async function main($) {');
+    lines.push(TRIGGERED_RUN_CONTEXT_SNIPPET);
     lines.push('    globalThis.$ = $;');
     lines.push('');
     if (hasDatadogAppsBackendRuntime) {
