@@ -389,8 +389,6 @@ describe('Live Debugger canary assertions', () => {
         await outputFile(plainPath, 'function plain() {}');
         await outputFile(hooklessPath, 'let $dd_p0 = globalThis.$dd?.AaBbCcDdEeF1?.(0, this);');
 
-        // Await each assertion before starting the next: one that rejects before
-        // `expect` handles it fails the test as an unhandled rejection.
         const plain = assertLiveDebuggerArtifacts([plainPath], 'named-only', WITH_SOURCE_MAPS);
         await expect(plain).rejects.toThrow('does not contain the Live Debugger runtime marker');
         const hookless = assertLiveDebuggerArtifacts(
