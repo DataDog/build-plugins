@@ -30,6 +30,7 @@ export type LiveDebuggerOptions = {
     honorSkipComments?: boolean;
     functionTypes?: FunctionKind[];
     namedOnly?: boolean;
+    minFunctionSize?: number;
     decorators?: DecoratorSyntax;
     exceptionReplay?: boolean;
 };
@@ -49,6 +50,7 @@ export type LiveDebuggerOptionsWithDefaults = {
     honorSkipComments: boolean;
     functionTypes: FunctionKind[] | undefined;
     namedOnly: boolean;
+    minFunctionSize: number;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
 };

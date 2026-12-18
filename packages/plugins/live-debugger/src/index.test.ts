@@ -26,6 +26,7 @@ const makeOptions = (
     honorSkipComments: false,
     functionTypes: undefined,
     namedOnly: false,
+    minFunctionSize: 0,
     decorators: 'legacy',
     exceptionReplay: false,
     ...overrides,

@@ -205,6 +205,7 @@ export const getLiveDebuggerPlugin = (
         honorSkipComments: pluginOptions.honorSkipComments,
         functionTypes: pluginOptions.functionTypes,
         namedOnly: pluginOptions.namedOnly,
+        minFunctionSize: pluginOptions.minFunctionSize,
         decorators: pluginOptions.decorators,
         exceptionReplay: pluginOptions.exceptionReplay,
     };
