@@ -56,6 +56,7 @@ const getSymbols = (sourceFiles: string[], instrumented = true): SymbolTablePayl
             key: `${sourceFile};${index}`,
             functionId: instrumented ? `functionId${index}` : undefined,
             name: 'total',
+            qualifiedName: 'total',
             sourceFile,
             start: { line: 1, column: 0 },
             end: { line: 3, column: 0 },
