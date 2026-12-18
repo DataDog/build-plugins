@@ -31,6 +31,10 @@ interface ExtractedFunctions {
     memberAliases: Map<string, string[]>;
     memberMemberRefs: Map<string, MemberRef[]>;
     spreadAliases: string[];
+    directFunctions: t.Function[];
+    directAliases: string[];
+    bindArgIds: string[];
+    memberBindArgIds: Map<string, string[]>;
 }
 
 interface ScopeNameTable {
@@ -43,6 +47,10 @@ interface ScopeNameTable {
     memberAliases: Map<string, Map<string, string[]>>;
     memberMemberRefs: Map<string, Map<string, MemberRef[]>>;
     spreadAliases: Map<string, string[]>;
+    directFns: Map<string, t.Function[]>;
+    directAliases: Map<string, string[]>;
+    bindArgIds: Map<string, string[]>;
+    memberBindArgIds: Map<string, Map<string, string[]>>;
 }
 
 interface BindingMemberRef {
@@ -55,6 +63,7 @@ interface MemberBucket {
     aliases: Map<string, Set<BabelBinding>>;
     memberRefs: Map<string, BindingMemberRef[]>;
     thisAliases: Map<string, Set<string>>;
+    bindArgAliases: Map<string, Set<BabelBinding>>;
 }
 
 interface ObjectMemberInfo {
@@ -75,6 +84,10 @@ function createExtracted(): ExtractedFunctions {
         memberAliases: new Map(),
         memberMemberRefs: new Map(),
         spreadAliases: [],
+        directFunctions: [],
+        directAliases: [],
+        bindArgIds: [],
+        memberBindArgIds: new Map(),
     };
 }
 
@@ -89,6 +102,10 @@ function createScopeNameTable(): ScopeNameTable {
         memberAliases: new Map(),
         memberMemberRefs: new Map(),
         spreadAliases: new Map(),
+        directFns: new Map(),
+        directAliases: new Map(),
+        bindArgIds: new Map(),
+        memberBindArgIds: new Map(),
     };
 }
 
@@ -98,6 +115,7 @@ function createMemberBucket(): MemberBucket {
         aliases: new Map(),
         memberRefs: new Map(),
         thisAliases: new Map(),
+        bindArgAliases: new Map(),
     };
 }
 
@@ -140,6 +158,7 @@ function mergeExtracted(target: ExtractedFunctions, source: ExtractedFunctions):
     target.directMemberAliases.push(...source.directMemberAliases);
     target.thisMemberRefs.push(...source.thisMemberRefs);
     target.spreadAliases.push(...source.spreadAliases);
+    target.bindArgIds.push(...source.bindArgIds);
     for (const [prop, fns] of source.members) {
         for (const fn of fns) {
             addMapList(target.members, prop, fn);
@@ -153,6 +172,11 @@ function mergeExtracted(target: ExtractedFunctions, source: ExtractedFunctions):
     for (const [prop, refs] of source.memberMemberRefs) {
         for (const ref of refs) {
             addMapList(target.memberMemberRefs, prop, ref);
+        }
+    }
+    for (const [prop, ids] of source.memberBindArgIds) {
+        for (const id of ids) {
+            addMapList(target.memberBindArgIds, prop, id);
         }
     }
 }
@@ -175,6 +199,10 @@ function pickPropertyFromExtracted(
     if (propMemberRefs) {
         target.memberRefs.push(...propMemberRefs);
         target.directMemberAliases.push(...propMemberRefs);
+    }
+    const propBindArgIds = source.memberBindArgIds.get(propName);
+    if (propBindArgIds) {
+        target.bindArgIds.push(...propBindArgIds);
     }
     for (const spreadName of source.spreadAliases) {
         const ref = { objectName: spreadName, propName };
@@ -223,7 +251,108 @@ function getStaticPropertyName(
     if (typesModule.isNumericLiteral(key)) {
         return String(key.value);
     }
+    if (
+        typesModule.isTemplateLiteral(key) &&
+        key.expressions.length === 0 &&
+        key.quasis.length === 1
+    ) {
+        return key.quasis[0].value.cooked ?? key.quasis[0].value.raw;
+    }
     return undefined;
+}
+
+/**
+ * Extracts direct function literals and function-bound identifier aliases from an
+ * expression (including both the receiver and first argument of nested `.bind(...)`
+ * calls) without pulling methods out of objects, classes, instances, arrays,
+ * or non-`.bind` calls.
+ */
+function extractDirectFunctionTargets(
+    expr: t.Expression,
+    fnsOut: t.Function[],
+    idsOut: string[],
+    typesModule: BabelTypesModule,
+): void {
+    const unwrapped = unwrapExpression(expr, typesModule);
+
+    if (
+        typesModule.isFunctionExpression(unwrapped) ||
+        typesModule.isArrowFunctionExpression(unwrapped)
+    ) {
+        fnsOut.push(unwrapped);
+        return;
+    }
+
+    if (typesModule.isIdentifier(unwrapped)) {
+        idsOut.push(unwrapped.name);
+        return;
+    }
+
+    if (typesModule.isConditionalExpression(unwrapped)) {
+        extractDirectFunctionTargets(unwrapped.consequent, fnsOut, idsOut, typesModule);
+        extractDirectFunctionTargets(unwrapped.alternate, fnsOut, idsOut, typesModule);
+        return;
+    }
+
+    if (typesModule.isLogicalExpression(unwrapped)) {
+        if (unwrapped.operator !== '&&') {
+            extractDirectFunctionTargets(unwrapped.left, fnsOut, idsOut, typesModule);
+        }
+        extractDirectFunctionTargets(unwrapped.right, fnsOut, idsOut, typesModule);
+        return;
+    }
+
+    if (typesModule.isSequenceExpression(unwrapped) && unwrapped.expressions.length > 0) {
+        const lastExpr = unwrapped.expressions[unwrapped.expressions.length - 1];
+        extractDirectFunctionTargets(lastExpr, fnsOut, idsOut, typesModule);
+        return;
+    }
+
+    if (
+        typesModule.isAssignmentExpression(unwrapped) &&
+        (unwrapped.operator === '=' ||
+            unwrapped.operator === '||=' ||
+            unwrapped.operator === '??=' ||
+            unwrapped.operator === '&&=')
+    ) {
+        extractDirectFunctionTargets(unwrapped.right, fnsOut, idsOut, typesModule);
+        if (
+            (unwrapped.operator === '||=' || unwrapped.operator === '??=') &&
+            typesModule.isExpression(unwrapped.left)
+        ) {
+            extractDirectFunctionTargets(unwrapped.left, fnsOut, idsOut, typesModule);
+        }
+        return;
+    }
+
+    if (
+        (typesModule.isCallExpression(unwrapped) ||
+            typesModule.isOptionalCallExpression(unwrapped)) &&
+        typesModule.isExpression(unwrapped.callee)
+    ) {
+        const unwrappedCallee = unwrapExpression(unwrapped.callee, typesModule);
+        if (
+            typesModule.isMemberExpression(unwrappedCallee) ||
+            typesModule.isOptionalMemberExpression(unwrappedCallee)
+        ) {
+            const calleeProp = getStaticPropertyName(
+                unwrappedCallee.property,
+                unwrappedCallee.computed,
+                typesModule,
+            );
+            if (calleeProp === 'bind') {
+                extractDirectFunctionTargets(unwrappedCallee.object, fnsOut, idsOut, typesModule);
+                const nestedArg = unwrapped.arguments[0];
+                if (
+                    nestedArg &&
+                    !typesModule.isSpreadElement(nestedArg) &&
+                    typesModule.isExpression(nestedArg)
+                ) {
+                    extractDirectFunctionTargets(nestedArg, fnsOut, idsOut, typesModule);
+                }
+            }
+        }
+    }
 }
 
 function isPrivateClassMember(member: t.Node, typesModule: BabelTypesModule): boolean {
@@ -310,6 +439,7 @@ function extractFromExpression(
                 out.referencedIds.push(...sub.referencedIds);
                 out.memberRefs.push(...sub.memberRefs);
                 out.thisMemberRefs.push(...sub.thisMemberRefs);
+                out.bindArgIds.push(...sub.bindArgIds);
                 const keyName = getStaticPropertyName(prop.key, prop.computed, typesModule);
                 if (keyName !== undefined) {
                     for (const fn of sub.functions) {
@@ -320,6 +450,9 @@ function extractFromExpression(
                     }
                     for (const mref of sub.memberRefs) {
                         addMapList(out.memberMemberRefs, keyName, mref);
+                    }
+                    for (const id of sub.bindArgIds) {
+                        addMapList(out.memberBindArgIds, keyName, id);
                     }
                 }
             } else if (typesModule.isSpreadElement(prop)) {
@@ -411,11 +544,20 @@ function extractFromExpression(
                 );
                 const calleeObj = unwrapExpression(unwrappedCallee.object, typesModule);
                 if (calleeProp === 'bind') {
-                    // Treat `.bind(thisArg, ...args)` as native `Function.prototype.bind`:
-                    // extract the bound callee and partial-application args, skipping `thisArg`.
+                    // Extract the bound receiver and partial-application args, plus any direct
+                    // function literal or function-bound identifier passed as the first argument
+                    // to support custom `.bind(fn)` HOFs.
                     extractFromExpression(calleeObj, out, typesModule);
                     const firstArg = unwrapped.arguments[0];
                     if (firstArg && !typesModule.isSpreadElement(firstArg)) {
+                        if (typesModule.isExpression(firstArg)) {
+                            extractDirectFunctionTargets(
+                                firstArg,
+                                out.functions,
+                                out.bindArgIds,
+                                typesModule,
+                            );
+                        }
                         startArgIdx = 1;
                     }
                 } else if (
@@ -469,6 +611,7 @@ function extractFromClass(
             out.functions.push(...sub.functions);
             out.referencedIds.push(...sub.referencedIds);
             out.memberRefs.push(...sub.memberRefs);
+            out.bindArgIds.push(...sub.bindArgIds);
             const propName = getStaticPropertyName(member.key, member.computed, typesModule);
             if (propName !== undefined) {
                 for (const fn of sub.functions) {
@@ -479,6 +622,9 @@ function extractFromClass(
                 }
                 for (const mref of sub.memberRefs) {
                     addMapList(out.memberMemberRefs, propName, mref);
+                }
+                for (const id of sub.bindArgIds) {
+                    addMapList(out.memberBindArgIds, propName, id);
                 }
             }
             for (const selfProp of sub.thisMemberRefs) {
@@ -534,6 +680,7 @@ function extractFromClass(
                 out.functions.push(...entry.functions);
                 out.referencedIds.push(...entry.referencedIds);
                 out.memberRefs.push(...entry.memberRefs);
+                out.bindArgIds.push(...entry.bindArgIds);
                 if (propName !== undefined) {
                     for (const fn of entry.functions) {
                         addMapList(out.members, propName, fn);
@@ -543,6 +690,9 @@ function extractFromClass(
                     }
                     for (const mref of entry.memberRefs) {
                         addMapList(out.memberMemberRefs, propName, mref);
+                    }
+                    for (const id of entry.bindArgIds) {
+                        addMapList(out.memberBindArgIds, propName, id);
                     }
                 }
                 for (const nextProp of entry.thisMemberRefs) {
@@ -597,6 +747,12 @@ function extractDeclaratorBindings(
     extractFromExpression(unwrappedInit, sub, typesModule);
 
     if (typesModule.isIdentifier(id)) {
+        extractDirectFunctionTargets(
+            unwrappedInit,
+            sub.directFunctions,
+            sub.directAliases,
+            typesModule,
+        );
         return [{ name: id.name, extracted: sub }];
     }
 
@@ -680,6 +836,15 @@ function registerExtractedIntoNameTable(
     for (const spread of sub.spreadAliases) {
         addMapList(table.spreadAliases, name, spread);
     }
+    for (const fn of sub.directFunctions) {
+        addMapList(table.directFns, name, fn);
+    }
+    for (const alias of sub.directAliases) {
+        addMapList(table.directAliases, name, alias);
+    }
+    for (const id of sub.bindArgIds) {
+        addMapList(table.bindArgIds, name, id);
+    }
     for (const [prop, fns] of sub.members) {
         for (const fn of fns) {
             addNestedMapList(table.members, name, prop, fn);
@@ -695,6 +860,11 @@ function registerExtractedIntoNameTable(
             addNestedMapList(table.memberMemberRefs, name, prop, mref);
         }
     }
+    for (const [prop, ids] of sub.memberBindArgIds) {
+        for (const id of ids) {
+            addNestedMapList(table.memberBindArgIds, name, prop, id);
+        }
+    }
 }
 
 function registerDeclarationIntoTable(
@@ -705,6 +875,7 @@ function registerDeclarationIntoTable(
     if (typesModule.isFunctionDeclaration(decl) && decl.id) {
         table.declaredNames.add(decl.id.name);
         addMapList(table.fns, decl.id.name, decl);
+        addMapList(table.directFns, decl.id.name, decl);
         return [decl.id.name];
     }
     if (typesModule.isClassDeclaration(decl) && decl.id) {
@@ -763,6 +934,12 @@ function registerAssignmentStatementIntoTable(
     if (typesModule.isIdentifier(left) && table.declaredNames.has(left.name)) {
         const sub = createExtracted();
         extractFromExpression(expr.right, sub, typesModule);
+        extractDirectFunctionTargets(
+            expr.right,
+            sub.directFunctions,
+            sub.directAliases,
+            typesModule,
+        );
         registerExtractedIntoNameTable(table, left.name, sub);
     } else if (
         typesModule.isMemberExpression(left) &&
@@ -783,6 +960,9 @@ function registerAssignmentStatementIntoTable(
             for (const mref of sub.memberRefs) {
                 addNestedMapList(table.memberMemberRefs, targetName, propName, mref);
             }
+            for (const id of sub.bindArgIds) {
+                addNestedMapList(table.memberBindArgIds, targetName, propName, id);
+            }
         } else {
             registerExtractedIntoNameTable(table, targetName, sub);
         }
@@ -793,6 +973,41 @@ interface ResolvedNameResult {
     functions: t.Function[];
     unresolvedIds: string[];
     unresolvedMemberRefs: MemberRef[];
+    unresolvedBindArgIds: string[];
+}
+
+function resolveDirectNamesFromTable(
+    table: ScopeNameTable,
+    names: readonly string[],
+    out: ResolvedNameResult,
+    visited: Set<string>,
+): void {
+    const worklist: string[] = [...names];
+    while (worklist.length > 0) {
+        const name = worklist.pop();
+        if (name === undefined) {
+            continue;
+        }
+        const key = `did:${name}`;
+        if (visited.has(key)) {
+            continue;
+        }
+        visited.add(key);
+        if (!table.declaredNames.has(name)) {
+            out.unresolvedBindArgIds.push(name);
+            continue;
+        }
+        const fns = table.directFns.get(name);
+        if (fns) {
+            out.functions.push(...fns);
+        }
+        const aliases = table.directAliases.get(name);
+        if (aliases) {
+            for (const alias of aliases) {
+                worklist.push(alias);
+            }
+        }
+    }
 }
 
 function resolveNameFromTable(
@@ -848,6 +1063,16 @@ function resolveNameFromTable(
     if (mrefs) {
         for (const mref of mrefs) {
             resolveMemberRefFromTable(table, mref.objectName, mref.propName, out, visited);
+        }
+    }
+    const bindIds = table.bindArgIds.get(name);
+    if (bindIds) {
+        resolveDirectNamesFromTable(table, bindIds, out, visited);
+    }
+    const memberBindIds = table.memberBindArgIds.get(name);
+    if (memberBindIds) {
+        for (const ids of memberBindIds.values()) {
+            resolveDirectNamesFromTable(table, ids, out, visited);
         }
     }
 }
@@ -930,6 +1155,10 @@ function resolveMemberRefFromTable(
         for (const spreadTarget of spreadAliases) {
             resolveMemberRefFromTable(table, spreadTarget, propName, out, visited);
         }
+    }
+    const propBindIds = table.memberBindArgIds.get(objectName)?.get(propName);
+    if (propBindIds) {
+        resolveDirectNamesFromTable(table, propBindIds, out, visited);
     }
     // Follow member-aliased or destructured sub-objects (`const s = api.sub; export const run = s.run`).
     const objectMrefs = table.directMemberAliases.get(objectName);
@@ -1015,6 +1244,7 @@ function extractFromTSNamespace(
             functions: [],
             unresolvedIds: [],
             unresolvedMemberRefs: [],
+            unresolvedBindArgIds: [],
         };
         resolveNameFromTable(table, localName, resolved, new Set());
         for (const fn of resolved.functions) {
@@ -1028,6 +1258,10 @@ function extractFromTSNamespace(
         for (const mref of resolved.unresolvedMemberRefs) {
             out.memberRefs.push(mref);
             addMapList(out.memberMemberRefs, exportedName, mref);
+        }
+        for (const id of resolved.unresolvedBindArgIds) {
+            out.bindArgIds.push(id);
+            addMapList(out.memberBindArgIds, exportedName, id);
         }
     }
 }
@@ -1218,6 +1452,7 @@ function collectDepthZeroExports(ast: t.File, typesModule: BabelTypesModule): Se
                 directExports.functions.push(decl);
                 if (decl.id) {
                     addMapList(table.fns, decl.id.name, decl);
+                    addMapList(table.directFns, decl.id.name, decl);
                     exportedNames.add(decl.id.name);
                 }
             } else if (typesModule.isClassDeclaration(decl)) {
@@ -1257,6 +1492,7 @@ function collectDepthZeroExports(ast: t.File, typesModule: BabelTypesModule): Se
         functions: [...directExports.functions],
         unresolvedIds: [],
         unresolvedMemberRefs: [],
+        unresolvedBindArgIds: [],
     };
     const visited = new Set<string>();
     for (const name of exportedNames) {
@@ -1267,6 +1503,9 @@ function collectDepthZeroExports(ast: t.File, typesModule: BabelTypesModule): Se
     }
     for (const mref of directExports.memberRefs) {
         resolveMemberRefFromTable(table, mref.objectName, mref.propName, resolved, visited);
+    }
+    if (directExports.bindArgIds.length > 0) {
+        resolveDirectNamesFromTable(table, directExports.bindArgIds, resolved, visited);
     }
 
     return new Set(resolved.functions);
@@ -1440,6 +1679,9 @@ export function collectExportedReachableFunctions(
     const bindingDirectMemberAliases = new Map<BabelBinding, BindingMemberRef[]>();
     const bindingSpreadAliases = new Map<BabelBinding, Set<BabelBinding>>();
     const bindingBuckets = new Map<BabelBinding, MemberBucket>();
+    const bindingDirectFns = new Map<BabelBinding, Set<t.Function>>();
+    const bindingDirectAliases = new Map<BabelBinding, Set<BabelBinding>>();
+    const bindingBindArgAliases = new Map<BabelBinding, Set<BabelBinding>>();
 
     // Class & object member tables.
     const classBuckets = new Map<t.Class, MemberBucket>();
@@ -1461,6 +1703,7 @@ export function collectExportedReachableFunctions(
         fromFn: t.Function;
         binding: BabelBinding;
         propName: string | undefined;
+        directFnOnly?: boolean;
     }> = [];
     const namespaceRefs: Array<{
         fromFn: t.Function;
@@ -1513,6 +1756,12 @@ export function collectExportedReachableFunctions(
         for (const selfProp of sub.thisMemberRefs) {
             addMapSet(bucket.thisAliases, propName, selfProp);
         }
+        for (const id of sub.bindArgIds) {
+            const target = scope.getBinding(id);
+            if (target && target.kind !== 'module') {
+                addMapSet(bucket.bindArgAliases, propName, target);
+            }
+        }
     };
 
     const registerExtractedForBinding = (
@@ -1553,7 +1802,27 @@ export function collectExportedReachableFunctions(
                 addMapSet(bindingSpreadAliases, binding, target);
             }
         }
-        if (sub.members.size > 0 || sub.memberAliases.size > 0 || sub.memberMemberRefs.size > 0) {
+        for (const fn of sub.directFunctions) {
+            addMapSet(bindingDirectFns, binding, fn);
+        }
+        for (const refName of sub.directAliases) {
+            const target = scope.getBinding(refName);
+            if (target && target.kind !== 'module') {
+                addMapSet(bindingDirectAliases, binding, target);
+            }
+        }
+        for (const id of sub.bindArgIds) {
+            const target = scope.getBinding(id);
+            if (target && target.kind !== 'module') {
+                addMapSet(bindingBindArgAliases, binding, target);
+            }
+        }
+        if (
+            sub.members.size > 0 ||
+            sub.memberAliases.size > 0 ||
+            sub.memberMemberRefs.size > 0 ||
+            sub.memberBindArgIds.size > 0
+        ) {
             const bucket = getOrCreateBindingBucket(binding);
             for (const [prop, fns] of sub.members) {
                 for (const fn of fns) {
@@ -1576,6 +1845,14 @@ export function collectExportedReachableFunctions(
                             binding: target,
                             propName: mref.propName,
                         });
+                    }
+                }
+            }
+            for (const [prop, ids] of sub.memberBindArgIds) {
+                for (const id of ids) {
+                    const target = scope.getBinding(id);
+                    if (target && target.kind !== 'module') {
+                        addMapSet(bucket.bindArgAliases, prop, target);
                     }
                 }
             }
@@ -1705,9 +1982,11 @@ export function collectExportedReachableFunctions(
                             sub.functions.length > 0 ||
                             sub.referencedIds.length > 0 ||
                             sub.memberRefs.length > 0 ||
-                            sub.thisMemberRefs.length > 0
+                            sub.thisMemberRefs.length > 0 ||
+                            sub.bindArgIds.length > 0
                         ) {
-                            recordMemberIntoBucket(ensureInfo().bucket, keyName, sub, path.scope);
+                            const objInfo = ensureInfo();
+                            recordMemberIntoBucket(objInfo.bucket, keyName, sub, path.scope);
                         }
                     }
                 } else if (typesModule.isSpreadElement(prop)) {
@@ -1753,6 +2032,7 @@ export function collectExportedReachableFunctions(
                     const binding = outerScope.getBinding(fnNode.id.name);
                     if (binding) {
                         addMapSet(bindingFns, binding, fnNode);
+                        addMapSet(bindingDirectFns, binding, fnNode);
                     }
                 }
                 if (fnStack.length > 0) {
@@ -1806,6 +2086,12 @@ export function collectExportedReachableFunctions(
                     }
                     const sub = createExtracted();
                     extractFromExpression(right, sub, typesModule);
+                    extractDirectFunctionTargets(
+                        right,
+                        sub.directFunctions,
+                        sub.directAliases,
+                        typesModule,
+                    );
                     registerExtractedForBinding(binding, sub, path.scope);
                 }
             } else if (
@@ -1870,8 +2156,15 @@ export function collectExportedReachableFunctions(
         },
         Identifier(path: BabelPath<t.Identifier>) {
             const currentFrame = fnStack[fnStack.length - 1];
+            if (!currentFrame) {
+                return;
+            }
+            const isLogicalAssignLeft =
+                typesModule.isAssignmentExpression(path.parent) &&
+                (path.parent.operator === '||=' || path.parent.operator === '??=') &&
+                path.parent.left === path.node;
             if (
-                !currentFrame ||
+                !isLogicalAssignLeft &&
                 !typesModule.isReferenced(path.node, path.parent, path.parentPath?.parent)
             ) {
                 return;
@@ -1924,24 +2217,69 @@ export function collectExportedReachableFunctions(
                     return;
                 }
             }
-            // Skip `thisArg` (`arguments[0]`) in `.bind(thisArg, ...)` (for any callee) and
-            // `<obj>.<method>.(call|apply)(thisArg, ...)` so `target.bind(ctx)`,
-            // `api.run.bind(api as any)`, `LocalNs.run.bind(LocalNs)`, and `api.run.call(api)`
-            // do not leak sibling methods of `thisArg`.
+            // Handle `arguments[0]` in `.bind(arg0, ...)` and `<obj>.<method>.(call|apply)(thisArg, ...)`:
+            // skip `call`/`apply` `thisArg`, and for `.bind` resolve only direct function bindings so
+            // custom `.bind(fn)` HOFs unwrap `fn` without leaking sibling methods of objects/classes.
             let argPath: BabelPath = path;
-            while (
-                argPath.parentPath &&
-                (typesModule.isTSAsExpression(argPath.parent) ||
-                    typesModule.isTSTypeAssertion(argPath.parent) ||
-                    typesModule.isTSNonNullExpression(argPath.parent) ||
-                    typesModule.isTSSatisfiesExpression(argPath.parent) ||
-                    typesModule.isTSInstantiationExpression(argPath.parent) ||
-                    typesModule.isParenthesizedExpression(argPath.parent) ||
-                    ((typesModule.isMemberExpression(argPath.parent) ||
-                        typesModule.isOptionalMemberExpression(argPath.parent)) &&
-                        argPath.parent.object === argPath.node))
-            ) {
-                argPath = argPath.parentPath;
+            let memberHops = 0;
+            while (argPath.parentPath) {
+                const parent = argPath.parent;
+                if (
+                    typesModule.isTSAsExpression(parent) ||
+                    typesModule.isTSTypeAssertion(parent) ||
+                    typesModule.isTSNonNullExpression(parent) ||
+                    typesModule.isTSSatisfiesExpression(parent) ||
+                    typesModule.isTSInstantiationExpression(parent) ||
+                    typesModule.isParenthesizedExpression(parent)
+                ) {
+                    argPath = argPath.parentPath;
+                    continue;
+                }
+                if (
+                    (typesModule.isMemberExpression(parent) ||
+                        typesModule.isOptionalMemberExpression(parent)) &&
+                    parent.object === argPath.node
+                ) {
+                    memberHops++;
+                    argPath = argPath.parentPath;
+                    continue;
+                }
+                if (
+                    typesModule.isConditionalExpression(parent) &&
+                    (parent.consequent === argPath.node || parent.alternate === argPath.node)
+                ) {
+                    argPath = argPath.parentPath;
+                    continue;
+                }
+                if (
+                    typesModule.isLogicalExpression(parent) &&
+                    (parent.right === argPath.node ||
+                        (parent.operator !== '&&' && parent.left === argPath.node))
+                ) {
+                    argPath = argPath.parentPath;
+                    continue;
+                }
+                if (
+                    typesModule.isSequenceExpression(parent) &&
+                    parent.expressions[parent.expressions.length - 1] === argPath.node
+                ) {
+                    argPath = argPath.parentPath;
+                    continue;
+                }
+                if (
+                    typesModule.isAssignmentExpression(parent) &&
+                    (parent.operator === '=' ||
+                        parent.operator === '||=' ||
+                        parent.operator === '??=' ||
+                        parent.operator === '&&=') &&
+                    (parent.right === argPath.node ||
+                        ((parent.operator === '||=' || parent.operator === '??=') &&
+                            parent.left === argPath.node))
+                ) {
+                    argPath = argPath.parentPath;
+                    continue;
+                }
+                break;
             }
             if (
                 (typesModule.isCallExpression(argPath.parent) ||
@@ -1960,17 +2298,31 @@ export function collectExportedReachableFunctions(
                         typesModule,
                     );
                     const calleeObj = unwrapExpression(callee.object, typesModule);
+                    if (calleeProp === 'bind') {
+                        if (
+                            memberHops === 0 &&
+                            binding &&
+                            !isInTypeOnlyContext(path, currentFrame.node, typesModule)
+                        ) {
+                            bindingRefs.push({
+                                fromFn: currentFrame.node,
+                                binding,
+                                propName: undefined,
+                                directFnOnly: true,
+                            });
+                        }
+                        return;
+                    }
                     if (
-                        calleeProp === 'bind' ||
-                        ((calleeProp === 'call' || calleeProp === 'apply') &&
-                            (typesModule.isMemberExpression(calleeObj) ||
-                                typesModule.isOptionalMemberExpression(calleeObj)))
+                        (calleeProp === 'call' || calleeProp === 'apply') &&
+                        (typesModule.isMemberExpression(calleeObj) ||
+                            typesModule.isOptionalMemberExpression(calleeObj))
                     ) {
                         return;
                     }
                 }
             }
-            if (isInTypeOnlyContext(path, currentFrame.node, typesModule)) {
+            if (isLogicalAssignLeft || isInTypeOnlyContext(path, currentFrame.node, typesModule)) {
                 return;
             }
             if (binding) {
@@ -2014,6 +2366,36 @@ export function collectExportedReachableFunctions(
         return id;
     };
 
+    const resolveDirectBindingFunctions = (
+        roots: Iterable<BabelBinding>,
+        visited: Set<string>,
+    ): t.Function[] => {
+        const result: t.Function[] = [];
+        const worklist: BabelBinding[] = [...roots];
+        while (worklist.length > 0) {
+            const cur = worklist.pop();
+            if (!cur) {
+                continue;
+            }
+            const key = `db:${getBindingId(cur)}`;
+            if (visited.has(key)) {
+                continue;
+            }
+            visited.add(key);
+            const direct = bindingDirectFns.get(cur);
+            if (direct) {
+                result.push(...direct);
+            }
+            const aliases = bindingDirectAliases.get(cur);
+            if (aliases) {
+                for (const alias of aliases) {
+                    worklist.push(alias);
+                }
+            }
+        }
+        return result;
+    };
+
     const resolveBucketProp = (
         bucket: MemberBucket,
         propName: string,
@@ -2036,6 +2418,11 @@ export function collectExportedReachableFunctions(
             for (const mref of mrefs) {
                 result.push(...resolveBindingFunctions(mref.binding, mref.propName, visited));
             }
+        }
+        const bindAliases = bucket.bindArgAliases.get(propName);
+        if (bindAliases) {
+            const directTargets = resolveDirectBindingFunctions(bindAliases, visited);
+            result.push(...directTargets);
         }
         if (resolveSelfProp) {
             const selfAliases = bucket.thisAliases.get(propName);
@@ -2265,11 +2652,18 @@ export function collectExportedReachableFunctions(
                 result.push(...resolveBindingFunctions(alias, undefined, visited));
             }
         }
+        const bindAliases = bindingBindArgAliases.get(binding);
+        if (bindAliases) {
+            const directTargets = resolveDirectBindingFunctions(bindAliases, visited);
+            result.push(...directTargets);
+        }
         return result;
     };
 
     for (const ref of bindingRefs) {
-        const targets = resolveBindingFunctions(ref.binding, ref.propName, new Set());
+        const targets = ref.directFnOnly
+            ? resolveDirectBindingFunctions([ref.binding], new Set())
+            : resolveBindingFunctions(ref.binding, ref.propName, new Set());
         for (const targetFn of targets) {
             if (targetFn !== ref.fromFn) {
                 addMapSet(edges, ref.fromFn, targetFn);
@@ -2278,6 +2672,24 @@ export function collectExportedReachableFunctions(
     }
 
     if (tsNamespacesByName.size > 0) {
+        const resolveNamespaceBindArgIds = (
+            ids: readonly string[],
+            scope: BabelPath['scope'],
+            visited: Set<string>,
+            out: t.Function[],
+        ) => {
+            const bindBindings: BabelBinding[] = [];
+            for (const id of ids) {
+                const target = scope.getBinding(id);
+                if (target && target.kind !== 'module') {
+                    bindBindings.push(target);
+                }
+            }
+            if (bindBindings.length > 0) {
+                const directTargets = resolveDirectBindingFunctions(bindBindings, visited);
+                out.push(...directTargets);
+            }
+        };
         for (const ref of namespaceRefs) {
             const nsEntry = tsNamespacesByName.get(ref.nsName);
             if (!nsEntry) {
@@ -2311,6 +2723,10 @@ export function collectExportedReachableFunctions(
                         }
                     }
                 }
+                const propBindIds = ns.memberBindArgIds.get(ref.propName);
+                if (propBindIds) {
+                    resolveNamespaceBindArgIds(propBindIds, scope, visited, targets);
+                }
             } else {
                 targets.push(...ns.functions);
                 for (const aliasName of ns.referencedIds) {
@@ -2324,6 +2740,9 @@ export function collectExportedReachableFunctions(
                     if (target && target.kind !== 'module') {
                         targets.push(...resolveBindingFunctions(target, mref.propName, visited));
                     }
+                }
+                if (ns.bindArgIds.length > 0) {
+                    resolveNamespaceBindArgIds(ns.bindArgIds, scope, visited, targets);
                 }
             }
             for (const targetFn of targets) {
