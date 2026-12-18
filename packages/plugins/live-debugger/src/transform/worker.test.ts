@@ -104,6 +104,7 @@ describe('live-debugger built worker', () => {
             hasUndefinedTopLevelThis: false,
             instrument: true,
             collectSymbols: true,
+            supportsOptionalChaining: true,
         };
         const unchangedTask: LiveDebuggerWorkerTask = {
             code: 'export const VERSION = "1.0.0";\n',
@@ -112,6 +113,7 @@ describe('live-debugger built worker', () => {
             hasUndefinedTopLevelThis: false,
             instrument: true,
             collectSymbols: true,
+            supportsOptionalChaining: true,
         };
         const originalExcluded =
             '\n\n\n\n\n\n\n\n\nexport function excludedHelper(x) {\n  return x + 1;\n}\n';
@@ -124,6 +126,7 @@ describe('live-debugger built worker', () => {
             hasUndefinedTopLevelThis: false,
             instrument: false,
             collectSymbols: true,
+            supportsOptionalChaining: true,
             inputMap: excludedMagic
                 .generateMap({ hires: true, source: 'src/excluded.js' })
                 .toString(),

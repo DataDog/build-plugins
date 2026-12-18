@@ -81,18 +81,22 @@ const runModule = (code: string, filePath: string, decorators: DecoratorSyntax):
                 return { type, props, children };
             },
         },
-        $dd_probes: () => ['probe'],
-        $dd_entry: () => {
-            run.entryCount++;
-            return {};
-        },
-        $dd_return: (handle: unknown, value: unknown) => {
-            run.exitCount++;
-            return value;
-        },
-        $dd_throw: () => {
-            run.exitCount++;
-        },
+        $dd: new global.Proxy(
+            {},
+            {
+                get: () => () => {
+                    run.entryCount++;
+                    const handle = (value: unknown) => {
+                        run.exitCount++;
+                        return value;
+                    };
+                    handle.$ddt = () => {
+                        run.exitCount++;
+                    };
+                    return handle;
+                },
+            },
+        ),
     };
 
     // A transform regression can turn a loop into an infinite one; fail instead of hanging.

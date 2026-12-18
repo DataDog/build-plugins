@@ -37,6 +37,7 @@ import type {
     LiveDebuggerWorkerTask,
 } from './transform/instrumentFile';
 import { instrumentFile } from './transform/instrumentFile';
+import { targetSupportsOptionalChaining } from './transform/targetCompat';
 import { HAS_FUNCTION_SYNTAX, containsUnsupportedImports, transformCode } from './transform';
 import type { LiveDebuggerOptions, LiveDebuggerOptionsWithDefaults } from './types';
 import { validateOptions } from './validate';
@@ -184,6 +185,8 @@ export const getLiveDebuggerPlugin = (
 
     // Vite's dev server doesn't apply Rollup's options, and passes them to `buildStart` as given.
     let isViteBuild = false;
+    // Whether the bundler target preserves ES2020 optional chaining (`?.`) without downleveling it.
+    let supportsOptionalChaining = true;
     const symbolTable = getSymbolTablePlugin(
         pluginOptions,
         context,
@@ -378,6 +381,7 @@ export const getLiveDebuggerPlugin = (
                     hasUndefinedTopLevelThis: getModuleContext?.(id) === 'undefined',
                     instrument,
                     collectSymbols,
+                    supportsOptionalChaining,
                     inputMap: getInputSourceMap(this),
                 };
 
@@ -436,6 +440,37 @@ export const getLiveDebuggerPlugin = (
             },
         },
         ...symbolTableHooks,
+        esbuild: {
+            ...symbolTableHooks.esbuild,
+            setup(build) {
+                const optionalChainSupported =
+                    build.initialOptions.supported?.['optional-chain'] !== false;
+                supportsOptionalChaining =
+                    optionalChainSupported &&
+                    targetSupportsOptionalChaining(build.initialOptions.target);
+                return symbolTableHooks.esbuild?.setup?.(build);
+            },
+        },
+        webpack(compiler) {
+            supportsOptionalChaining =
+                compiler.options.output?.environment?.optionalChaining !== false;
+            // Webpack applies `output.environment` defaults (including browserslist targets) after
+            // plugins are applied, before `environment`/`afterEnvironment` hooks fire.
+            compiler.hooks.afterEnvironment.tap(PLUGIN_NAME, () => {
+                supportsOptionalChaining =
+                    compiler.options.output?.environment?.optionalChaining !== false;
+            });
+            symbolTableHooks.webpack?.(compiler);
+        },
+        rspack(compiler) {
+            supportsOptionalChaining =
+                compiler.options.output?.environment?.optionalChaining !== false;
+            compiler.hooks.afterEnvironment.tap(PLUGIN_NAME, () => {
+                supportsOptionalChaining =
+                    compiler.options.output?.environment?.optionalChaining !== false;
+            });
+            symbolTableHooks.rspack?.(compiler);
+        },
         // `buildStart` gets the input options after every plugin's `options` hook has run.
         rollup: {
             ...symbolTableHooks.rollup,
@@ -448,6 +483,12 @@ export const getLiveDebuggerPlugin = (
             ...symbolTableHooks.vite,
             configResolved(config) {
                 isViteBuild = config.command === 'build';
+                const esbuildOptionalChainSupported =
+                    config.esbuild === false ||
+                    config.esbuild?.supported?.['optional-chain'] !== false;
+                supportsOptionalChaining =
+                    esbuildOptionalChainSupported &&
+                    targetSupportsOptionalChaining(config.build?.target);
                 return callHook(symbolTableHooks.vite?.configResolved, this, [config]);
             },
             buildStart(inputOptions) {
