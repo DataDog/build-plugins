@@ -355,6 +355,9 @@ export type RequestOpts = {
     minTimeout?: number;
     maxTimeout?: number;
     signal?: AbortSignal;
+    // Aborts each attempt after this many milliseconds, unlike `signal` which covers all of them.
+    // A timed out attempt is only retried with `retryFetchErrors`, as the server may have seen it.
+    timeout?: number;
     // Defaults to the global at call time; pass a captured reference to ignore later reassignment.
     fetchImpl?: typeof fetch;
     // Opt in only when replaying a request after an ambiguous network failure is safe.

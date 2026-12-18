@@ -130,6 +130,16 @@ export const isRetriableFetchError = (error: unknown, signal?: AbortSignal): boo
     return true;
 };
 
+const getAttemptSignal = (
+    signal: AbortSignal | undefined,
+    timeoutSignal: AbortSignal | undefined,
+): AbortSignal | undefined => {
+    if (signal && timeoutSignal) {
+        return AbortSignal.any([signal, timeoutSignal]);
+    }
+    return signal ?? timeoutSignal;
+};
+
 // Do a retriable fetch.
 export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
     const {
@@ -140,6 +150,7 @@ export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
         type = 'text',
         onResponse,
         signal,
+        timeout,
         fetchImpl = fetch,
         retryFetchErrors = false,
     } = opts;
@@ -161,7 +172,6 @@ export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
                 // This is needed for sending body in NodeJS' Fetch.
                 // https://github.com/nodejs/node/issues/46221
                 duplex: 'half',
-                signal,
             };
             requestHeaders = {
                 'X-Datadog-Origin': 'build-plugins',
@@ -195,14 +205,31 @@ export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
             return {} as T;
         }
 
+        // A fresh deadline for each attempt, started once the body is ready: a retry must not
+        // inherit an expired one, and preparing the body must not count against it.
+        const timeoutSignal = timeout === undefined ? undefined : AbortSignal.timeout(timeout);
+        const attemptSignal = getAttemptSignal(signal, timeoutSignal);
+        // Only this attempt's own deadline makes an abort a timeout: the caller's signal cancels.
+        const getTimeoutError = (cause: unknown): Error | undefined => {
+            if (!timeoutSignal?.aborted || signal?.aborted) {
+                return undefined;
+            }
+            return new Error(`Request timed out after ${timeout}ms.`, { cause });
+        };
+
         try {
-            response = await fetchImpl(url, { ...requestInit, headers: requestHeaders });
+            response = await fetchImpl(url, {
+                ...requestInit,
+                headers: requestHeaders,
+                signal: attemptSignal,
+            });
         } catch (error: any) {
-            if (retryFetchErrors && isRetriableFetchError(error, signal)) {
-                throw error;
+            const timeoutError = getTimeoutError(error);
+            if (retryFetchErrors && (timeoutError || isRetriableFetchError(error, signal))) {
+                throw timeoutError ?? error;
             }
             // Preserve immediate failure unless retries are opted into; respect cancellation.
-            bail(error);
+            bail(timeoutError ?? error);
             // bail rejects the retry promise; return to stop this attempt.
             return {} as T;
         }
@@ -248,8 +275,13 @@ export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
 
             return result as T;
         } catch (error: any) {
+            // The deadline can also expire while the body is still streaming in.
+            const timeoutError = getTimeoutError(error);
+            if (retryFetchErrors && timeoutError) {
+                throw timeoutError;
+            }
             // We don't want to retry on parsing errors.
-            bail(error);
+            bail(timeoutError ?? error);
             // bail rejects the retry promise; return to stop this attempt.
             return {} as T;
         }
