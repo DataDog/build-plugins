@@ -29,6 +29,7 @@ import {
 import os from 'os';
 import path from 'path';
 
+import type { CheckExistsFailure, CheckExistsResult } from './check-exists';
 import { getExistingDebugIds } from './check-exists';
 import * as payloadModule from './payload';
 
@@ -72,6 +73,15 @@ const senderContextMock = {
     ...uploadContextMock,
     git: contextMock.git,
 };
+
+const getCheckResult = (
+    existingDebugIds: string[],
+    failures: CheckExistsFailure[] = [],
+): CheckExistsResult => ({
+    existingDebugIds: new Set(existingDebugIds),
+    failures,
+    retries: 0,
+});
 
 describe('Error Tracking Plugin Sourcemaps', () => {
     describe('getIntakeUrl', () => {
@@ -128,7 +138,7 @@ describe('Error Tracking Plugin Sourcemaps', () => {
 
     describe('sendSourcemaps', () => {
         beforeEach(() => {
-            jest.mocked(getExistingDebugIds).mockResolvedValue(new Set());
+            jest.mocked(getExistingDebugIds).mockResolvedValue(getCheckResult([]));
         });
 
         test('Should upload sourcemaps.', async () => {
@@ -582,6 +592,8 @@ describe('Error Tracking Plugin Sourcemaps', () => {
         // reads them back off disk instead of trusting a filename.
         const addDebugIdSourcemaps = (dirName: string, debugIds: string[]) => {
             const tempDir = path.join(os.tmpdir(), dirName);
+            // Each call replaces the previous fixtures, so register every file at once.
+            const fixtureFiles: Record<string, string> = {};
             const sourcemaps = debugIds.map((debugId, index) => {
                 const minifiedFilePath = path.join(tempDir, `chunk-${index}.js`);
                 const sourcemapFilePath = path.join(tempDir, `chunk-${index}.js.map`);
@@ -589,10 +601,8 @@ describe('Error Tracking Plugin Sourcemaps', () => {
                 const sourcemapContent = '{"version":3,"sources":[]}';
                 outputFileSync(minifiedFilePath, minifiedFileContent);
                 outputFileSync(sourcemapFilePath, sourcemapContent);
-                addFixtureFiles({
-                    [minifiedFilePath]: minifiedFileContent,
-                    [sourcemapFilePath]: sourcemapContent,
-                });
+                fixtureFiles[minifiedFilePath] = minifiedFileContent;
+                fixtureFiles[sourcemapFilePath] = sourcemapContent;
 
                 return getSourcemapMock({
                     minifiedFilePath,
@@ -602,6 +612,7 @@ describe('Error Tracking Plugin Sourcemaps', () => {
                     sourcemapFilePath,
                 });
             });
+            addFixtureFiles(fixtureFiles);
 
             return { sourcemaps, tempDir };
         };
@@ -615,7 +626,7 @@ describe('Error Tracking Plugin Sourcemaps', () => {
                 'dd-build-plugins-duplicate-check',
                 [duplicateDebugId, otherDebugId],
             );
-            getExistingDebugIdsMock.mockResolvedValue(new Set([duplicateDebugId]));
+            getExistingDebugIdsMock.mockResolvedValue(getCheckResult([duplicateDebugId]));
             const getPayloadSpy = jest.spyOn(payloadModule, 'getPayload');
 
             await sendSourcemaps(
@@ -659,7 +670,7 @@ describe('Error Tracking Plugin Sourcemaps', () => {
                 'dd-build-plugins-duplicate-check-dry-run',
                 [duplicateDebugId],
             );
-            getExistingDebugIdsMock.mockResolvedValue(new Set([duplicateDebugId]));
+            getExistingDebugIdsMock.mockResolvedValue(getCheckResult([duplicateDebugId]));
             const dryRunOptions = getDebugIdSourcemapsConfiguration({
                 dryRun: true,
             });
@@ -713,7 +724,83 @@ describe('Error Tracking Plugin Sourcemaps', () => {
             rmSync(tempDir);
         });
 
-        test('Should upload everything when the duplicate check fails', async () => {
+        test('Should only upload the sourcemaps whose batch could not be checked', async () => {
+            const uncheckedDebugId = '32345678-1234-4123-8123-123456789012';
+            const { sourcemaps, tempDir } = addDebugIdSourcemaps(
+                'dd-build-plugins-duplicate-check-partial-failure',
+                [duplicateDebugId, uncheckedDebugId, otherDebugId],
+            );
+            getExistingDebugIdsMock.mockResolvedValue(
+                getCheckResult(
+                    [duplicateDebugId],
+                    [
+                        {
+                            debugIds: [uncheckedDebugId],
+                            error: new Error('Request timed out after 5000ms.'),
+                        },
+                    ],
+                ),
+            );
+            const getPayloadSpy = jest.spyOn(payloadModule, 'getPayload');
+
+            await sendSourcemaps(
+                sourcemaps,
+                getDebugIdSourcemapsConfiguration(),
+                senderContextMock,
+                mockLogger,
+            );
+
+            // The unchecked sourcemap is uploaded along with the missing one; the duplicate is not.
+            const uploadedDebugIds = getPayloadSpy.mock.calls.map((call) => call[4]);
+            expect(uploadedDebugIds).toEqual([uncheckedDebugId, otherDebugId]);
+            expect(doRequestMock).toHaveBeenCalledTimes(2);
+            expect(mockLogFn).toHaveBeenCalledWith(
+                expect.stringContaining(
+                    'Could not check 1/3 sourcemaps for existing copies, uploading them: Request timed out after 5000ms.',
+                ),
+                'warn',
+            );
+            expect(mockLogFn).toHaveBeenCalledWith(
+                expect.stringMatching(/Skipped .*1\/3.* sourcemaps that already exist in Datadog/),
+                'info',
+            );
+
+            getPayloadSpy.mockRestore();
+            rmSync(tempDir);
+        });
+
+        test('Should list each distinct failure once in the warning', async () => {
+            const { sourcemaps, tempDir } = addDebugIdSourcemaps(
+                'dd-build-plugins-duplicate-check-failures',
+                [duplicateDebugId, otherDebugId],
+            );
+            getExistingDebugIdsMock.mockResolvedValue(
+                getCheckResult(
+                    [],
+                    [
+                        { debugIds: [duplicateDebugId], error: new Error('HTTP 503') },
+                        { debugIds: [otherDebugId], error: new Error('HTTP 503') },
+                    ],
+                ),
+            );
+
+            await sendSourcemaps(
+                sourcemaps,
+                getDebugIdSourcemapsConfiguration(),
+                senderContextMock,
+                mockLogger,
+            );
+
+            expect(doRequestMock).toHaveBeenCalledTimes(2);
+            expect(mockLogFn).toHaveBeenCalledWith(
+                'Could not check 2/2 sourcemaps for existing copies, uploading them: HTTP 503',
+                'warn',
+            );
+
+            rmSync(tempDir);
+        });
+
+        test('Should upload everything when the duplicate check throws', async () => {
             const { sourcemaps, tempDir } = addDebugIdSourcemaps(
                 'dd-build-plugins-duplicate-check-failure',
                 [duplicateDebugId],
@@ -743,7 +830,7 @@ describe('Error Tracking Plugin Sourcemaps', () => {
                 'dd-build-plugins-duplicate-check-all',
                 [duplicateDebugId],
             );
-            getExistingDebugIdsMock.mockResolvedValue(new Set([duplicateDebugId]));
+            getExistingDebugIdsMock.mockResolvedValue(getCheckResult([duplicateDebugId]));
 
             await sendSourcemaps(
                 sourcemaps,
@@ -767,7 +854,7 @@ describe('Error Tracking Plugin Sourcemaps', () => {
                 'dd-build-plugins-duplicate-check-metric',
                 [duplicateDebugId],
             );
-            getExistingDebugIdsMock.mockResolvedValue(new Set([duplicateDebugId]));
+            getExistingDebugIdsMock.mockResolvedValue(getCheckResult([duplicateDebugId]));
 
             await sendSourcemaps(
                 sourcemaps,
@@ -791,7 +878,7 @@ describe('Error Tracking Plugin Sourcemaps', () => {
                 'dd-build-plugins-duplicate-check-no-metric',
                 [duplicateDebugId],
             );
-            getExistingDebugIdsMock.mockResolvedValue(new Set([duplicateDebugId]));
+            getExistingDebugIdsMock.mockResolvedValue(getCheckResult([duplicateDebugId]));
 
             await sendSourcemaps(
                 sourcemaps,

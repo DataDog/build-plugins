@@ -193,8 +193,8 @@ export type SourcemapsSenderContext = UploadContext & {
 };
 
 // Asks Datadog which of the debug IDs we are about to upload it already holds a sourcemap for.
-// Fails open: on any error we log a warning and report no duplicates, so the upload proceeds with
-// everything. Skipping a sourcemap that was actually needed is worse than a redundant upload.
+// Fails open: a batch that can't be checked reports no duplicates, so its sourcemaps are
+// uploaded. Skipping a sourcemap that was actually needed is worse than a redundant upload.
 const getDuplicateDebugIds = async (
     sourcemapsWithDebugIds: SourcemapWithDebugId[],
     options: DebugIdSourcemapsOptionsWithDefaults,
@@ -212,17 +212,31 @@ const getDuplicateDebugIds = async (
 
     const checkTimer = log.time('check existing sourcemaps');
     try {
-        const duplicateDebugIds = await getExistingDebugIds(debugIds, {
+        const { existingDebugIds, failures, retries } = await getExistingDebugIds(debugIds, {
             apiKey,
             bundlerName: context.bundlerName,
             site: context.site,
             version: context.version,
         });
+        const retriesSummary = retries > 0 ? ` after ${retries} retries` : '';
         log.debug(
-            `Found ${green(`${duplicateDebugIds.size}/${debugIds.length}`)} debug IDs that already exist in Datadog.`,
+            `Found ${green(`${existingDebugIds.size}/${debugIds.length}`)} debug IDs that already exist in Datadog${retriesSummary}.`,
         );
 
-        return duplicateDebugIds;
+        if (failures.length > 0) {
+            const uncheckedCount = failures.reduce(
+                (count, failure) => count + failure.debugIds.length,
+                0,
+            );
+            const failureMessages = failures.map(({ error }) => error.message);
+            const uniqueFailureMessages = new Set(failureMessages);
+            const errorsSummary = [...uniqueFailureMessages].join(' | ');
+            log.warn(
+                `Could not check ${uncheckedCount}/${debugIds.length} sourcemaps for existing copies, uploading them: ${errorsSummary}`,
+            );
+        }
+
+        return existingDebugIds;
     } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         log.warn(`Could not check for existing sourcemaps, uploading all of them: ${errorMessage}`);

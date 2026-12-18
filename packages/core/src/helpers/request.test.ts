@@ -421,6 +421,159 @@ describe('Request Helpers', () => {
             expect(onRetryMock).not.toHaveBeenCalled();
         });
 
+        describe('timeout', () => {
+            type FetchInit = { signal?: AbortSignal | null };
+
+            // Settles only when the request's signal aborts, like a server that never answers.
+            const waitForAbort = (_input: unknown, init?: FetchInit) =>
+                new Promise<Response>((resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => {
+                        reject(init.signal?.reason);
+                    });
+                });
+
+            // Answers right away, then stalls the body until the request's signal aborts.
+            const stallBody = async (_input: unknown, init?: FetchInit) => {
+                const body = new ReadableStream({
+                    start(controller) {
+                        init?.signal?.addEventListener('abort', () => {
+                            controller.error(init.signal?.reason);
+                        });
+                    },
+                });
+                return new Response(body);
+            };
+
+            const getSignal = (fetchImpl: jest.Mock, callIndex: number): AbortSignal =>
+                fetchImpl.mock.calls[callIndex][1].signal;
+
+            test('Should retry a timed out attempt with a fresh deadline', async () => {
+                const { doRequest } = await import('@dd/core/helpers/request');
+                const fetchImpl = jest
+                    .fn()
+                    .mockImplementationOnce(waitForAbort)
+                    .mockResolvedValueOnce(new Response('{"data":"ok"}'));
+                const onRetry = jest.fn();
+
+                const response = await doRequest({
+                    url: API_URL,
+                    type: 'json',
+                    timeout: 20,
+                    retries: 1,
+                    retryFetchErrors: true,
+                    minTimeout: 1,
+                    maxTimeout: 1,
+                    onRetry,
+                    fetchImpl,
+                });
+
+                expect(response).toEqual({ data: 'ok' });
+                expect(fetchImpl).toHaveBeenCalledTimes(2);
+                expect(onRetry).toHaveBeenCalledTimes(1);
+                expect(onRetry).toHaveBeenCalledWith(
+                    expect.objectContaining({ message: 'Request timed out after 20ms.' }),
+                    1,
+                );
+                expect(getSignal(fetchImpl, 0).aborted).toBe(true);
+                expect(getSignal(fetchImpl, 1).aborted).toBe(false);
+            });
+
+            test('Should retry when the deadline expires while reading the body', async () => {
+                const { doRequest } = await import('@dd/core/helpers/request');
+                const fetchImpl = jest
+                    .fn()
+                    .mockImplementationOnce(stallBody)
+                    .mockResolvedValueOnce(new Response('{"data":"ok"}'));
+
+                const response = await doRequest({
+                    url: API_URL,
+                    type: 'json',
+                    timeout: 20,
+                    retries: 1,
+                    retryFetchErrors: true,
+                    minTimeout: 1,
+                    maxTimeout: 1,
+                    fetchImpl,
+                });
+
+                expect(response).toEqual({ data: 'ok' });
+                expect(fetchImpl).toHaveBeenCalledTimes(2);
+            });
+
+            test('Should fail on a timeout without retrying when retryFetchErrors is off', async () => {
+                const { doRequest } = await import('@dd/core/helpers/request');
+                const fetchImpl = jest.fn().mockImplementation(waitForAbort);
+                const onRetry = jest.fn();
+
+                await expect(
+                    doRequest({
+                        url: API_URL,
+                        timeout: 20,
+                        retries: 3,
+                        minTimeout: 1,
+                        maxTimeout: 1,
+                        onRetry,
+                        fetchImpl,
+                    }),
+                ).rejects.toThrow('Request timed out after 20ms.');
+                expect(fetchImpl).toHaveBeenCalledTimes(1);
+                expect(onRetry).not.toHaveBeenCalled();
+            });
+
+            test('Should stop retrying when the caller signal aborts', async () => {
+                const { doRequest } = await import('@dd/core/helpers/request');
+                const onRetry = jest.fn();
+                const controller = new AbortController();
+                const abortReason = new Error('Cancelled by the caller.');
+                const fetchImpl = jest.fn().mockImplementation((input, init) => {
+                    const pendingResponse = waitForAbort(input, init);
+                    controller.abort(abortReason);
+                    return pendingResponse;
+                });
+
+                await expect(
+                    doRequest({
+                        url: API_URL,
+                        timeout: 1000,
+                        retries: 3,
+                        retryFetchErrors: true,
+                        minTimeout: 1,
+                        maxTimeout: 1,
+                        signal: controller.signal,
+                        onRetry,
+                        fetchImpl,
+                    }),
+                ).rejects.toBe(abortReason);
+                expect(fetchImpl).toHaveBeenCalledTimes(1);
+                expect(onRetry).not.toHaveBeenCalled();
+            });
+
+            test('Should not start the deadline before the body is ready', async () => {
+                const { doRequest } = await import('@dd/core/helpers/request');
+                const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+                const fetchImpl = jest.fn().mockResolvedValue(new Response('ok'));
+                const getData = jest.fn(async () => {
+                    expect(timeoutSpy).not.toHaveBeenCalled();
+                    return { data: 'body', headers: {} };
+                });
+
+                const response = await doRequest({
+                    url: API_URL,
+                    method: 'POST',
+                    timeout: 20,
+                    retries: 0,
+                    getData,
+                    fetchImpl,
+                });
+
+                expect(response).toBe('ok');
+                expect(getData).toHaveBeenCalledTimes(1);
+                expect(timeoutSpy).toHaveBeenCalledTimes(1);
+                expect(timeoutSpy).toHaveBeenCalledWith(20);
+                expect(getSignal(fetchImpl, 0)).toBe(timeoutSpy.mock.results[0].value);
+            });
+        });
+
         test('Should add authentication headers when using API and APP keys.', async () => {
             const fetchMock = jest
                 .spyOn(global, 'fetch')
