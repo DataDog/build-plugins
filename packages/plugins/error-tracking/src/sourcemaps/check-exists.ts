@@ -5,7 +5,7 @@
 import { getCheckExistsBatches } from '@datadog/sourcemaps-shared';
 import { doRequest, getOriginHeaders } from '@dd/core/helpers/request';
 
-// The endpoint itself answers in ~25ms (p99 ~250ms), but on the client a request can also wait
+// The endpoint usually answers well under a second, but on the client a request can also wait
 // on connection setup or on an event loop kept busy by the rest of the build. Give it a few
 // seconds before retrying: a batch that still fails sends up to 1,000 sourcemaps to the upload.
 export const CHECK_EXISTS_TIMEOUT_MS = 5_000;
