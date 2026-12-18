@@ -250,6 +250,7 @@ describe('getUploadSetup', () => {
             functionTypes: undefined,
             namedOnly: false,
             minFunctionSize: 0,
+            exportedOnlyDepth: undefined,
             decorators: 'legacy',
             exceptionReplay: false,
             ...pluginOptions,

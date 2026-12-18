@@ -83,6 +83,7 @@ describe('live-debugger built worker', () => {
             functionTypes: undefined,
             namedOnly: true,
             minFunctionSize: 0,
+            exportedOnlyDepth: undefined,
             decorators: 'legacy',
             exceptionReplay: false,
         };

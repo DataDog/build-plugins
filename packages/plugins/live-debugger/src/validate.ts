@@ -114,6 +114,39 @@ export const validateOptions = (config: Options, log: Logger): LiveDebuggerOptio
         errors.push(`${red('minFunctionSize')} must be a non-negative integer`);
     }
 
+    // Validate and normalize exportedOnly option
+    let exportedOnlyDepth: number | undefined;
+    if (pluginConfig.exportedOnly !== undefined) {
+        const exportedOnly = pluginConfig.exportedOnly;
+        if (typeof exportedOnly === 'boolean') {
+            exportedOnlyDepth = exportedOnly ? 0 : undefined;
+        } else if (
+            typeof exportedOnly === 'object' &&
+            exportedOnly !== null &&
+            (Object.getPrototypeOf(exportedOnly) === Object.prototype ||
+                Object.getPrototypeOf(exportedOnly) === null)
+        ) {
+            const unknownKeys = Object.keys(exportedOnly).filter((key) => key !== 'depth');
+            if (unknownKeys.length > 0) {
+                errors.push(
+                    `${red('exportedOnly')} contains unknown option(s): ${unknownKeys.join(', ')}. Supported option: depth`,
+                );
+            }
+            if (
+                exportedOnly.depth !== undefined &&
+                (typeof exportedOnly.depth !== 'number' ||
+                    !Number.isInteger(exportedOnly.depth) ||
+                    exportedOnly.depth < 0)
+            ) {
+                errors.push(`${red('exportedOnly.depth')} must be a non-negative integer`);
+            } else {
+                exportedOnlyDepth = exportedOnly.depth ?? 0;
+            }
+        } else {
+            errors.push(`${red('exportedOnly')} must be a boolean or an object { depth?: number }`);
+        }
+    }
+
     // Validate decorators option
     if (
         pluginConfig.decorators !== undefined &&
@@ -155,6 +188,7 @@ export const validateOptions = (config: Options, log: Logger): LiveDebuggerOptio
         functionTypes: pluginConfig.functionTypes,
         namedOnly: pluginConfig.namedOnly ?? false,
         minFunctionSize: pluginConfig.minFunctionSize ?? 0,
+        exportedOnlyDepth,
         decorators: pluginConfig.decorators ?? 'legacy',
         exceptionReplay: pluginConfig.exceptionReplay ?? false,
     };
