@@ -383,6 +383,10 @@ If a chunk no longer fits, raise the limit, or instrument less of your code with
 
 [`exceptionReplay`](#livedebuggerexceptionreplay) adds to this growth, because the catch block of every instrumented function repeats the function's ID and arguments. Most of it compresses away.
 
+Bundlers that split chunks by size, such as webpack and Rspack, measure modules before minification and compression, so unchanged `optimization.splitChunks` thresholds see the full unminified instrumentation overhead. As a result, an instrumented build can split into more chunks and cause pages to make more requests.
+
+To keep the chunk graph close to an uninstrumented build, compare the total size of the modules Live Debugger instruments in build stats with and without it, and multiply the size thresholds that apply to instrumented code by the ratio. Scale `minSize` and, on webpack or on Rspack 2 or later, `enforceSizeThreshold` (setting them explicitly if you rely on production defaults, such as 20,000 and 50,000 bytes), along with any configured `maxSize`, `maxAsyncSize`, or `maxInitialSize` limits. Because cache groups inherit top-level `splitChunks` thresholds unless they set their own, either scale only the cache groups that include instrumented code, or pin uninstrumented cache groups such as `defaultVendors` (`node_modules`) to their original thresholds when scaling top-level options. Defining a built-in cache group (`default` or `defaultVendors`) replaces its built-in configuration rather than merging with it, so include its default fields (such as `test`, `minChunks`, `priority`, and `reuseExistingChunk`) alongside the thresholds.
+
 ## Runtime requirements
 
 The instrumented code reads two runtime globals provided by the **Datadog Browser Debugger SDK** (`@datadog/browser-debugger`): `$dd` (an object mapping active function IDs to entry factories, or `undefined` when no probes are active) and `$dc` (a Proxy used for exception reporting when [`exceptionReplay`](#livedebuggerexceptionreplay) is enabled).

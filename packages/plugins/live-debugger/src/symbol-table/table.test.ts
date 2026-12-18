@@ -158,7 +158,7 @@ describe('buildSymbolTable', () => {
         const chunks = [
             getChunk(DEBUG_ID_A, [
                 getFunction('app/src/a.js;outer', undefined),
-                getFunction('app/src/a.js;inner', [2, 4], 0),
+                getFunction('app/src/a.js;outer/inner', [2, 4], 0),
             ]),
             getChunk(DEBUG_ID_B, [
                 getFunction('app/src/a.js;outer', [1, 9]),
@@ -173,7 +173,7 @@ describe('buildSymbolTable', () => {
         }));
 
         expect(entries).toEqual([
-            { functionId: 'app/src/a.js;inner', located: true, hasParent: false },
+            { functionId: 'app/src/a.js;outer/inner', located: true, hasParent: false },
             { functionId: 'app/src/a.js;outer', located: true, hasParent: false },
             { functionId: 'app/src/a.js;unmapped', located: false, hasParent: false },
         ]);
@@ -215,7 +215,7 @@ describe('buildSymbolTable', () => {
                 getFunction('app/src/a.js;outer', [1, 9]),
                 // Inlined into `outer` by a minifier.
                 getFunction('app/src/b.js;inlined', [1, 3], 0),
-                getFunction('app/src/a.js;inner', [2, 4], 1),
+                getFunction('app/src/a.js;outer/inner', [2, 4], 1),
             ]),
         ];
         const { table } = buildSymbolTable(chunks, READABLE_IDS);
@@ -366,6 +366,227 @@ describe('buildSymbolTable', () => {
         const { table: emptyChunkTable } = buildSymbolTable([], READABLE_IDS, uninstrumented);
         expect(emptyChunkTable.chunkDebugIds).toBeUndefined();
         expect(emptyChunkTable.fileChunkDebugIds).toBeUndefined();
+    });
+
+    test('Should keep a top-level sibling at module scope when inlined into its caller in the same file.', () => {
+        const callerFn = getFunction('app/src/app.js;computeOrderTotal', [33, 59]);
+        // Top-level sibling at lines 20–31 inlined as an IIFE inside `computeOrderTotal`.
+        const inlinedFn = getFunction('app/src/app.js;applyLoyaltyDiscount', [20, 31], 0);
+        const chunks = [getChunk(DEBUG_ID_A, [callerFn, inlinedFn])];
+        const { table } = buildSymbolTable(chunks, READABLE_IDS);
+        const [computeOrderTotal, applyLoyaltyDiscount] = table.entries;
+
+        expect(computeOrderTotal.parentKey).toBeUndefined();
+        expect(applyLoyaltyDiscount.parentKey).toBeUndefined();
+    });
+
+    test('Should walk past an inlining sibling to attach to the real enclosing ancestor.', () => {
+        const outerFn = getFunction('app/src/a.js;outer', [1, 50]);
+        const helperFn = getFunction('app/src/a.js;outer/helper', [10, 25], 0);
+        // Nested inside `outer`, inlined into sibling `helper` by a minifier.
+        const workerFn = getFunction('app/src/a.js;outer/worker', [30, 40], 1);
+        const chunks = [getChunk(DEBUG_ID_A, [outerFn, helperFn, workerFn])];
+        const { table } = buildSymbolTable(chunks, READABLE_IDS);
+        const [outer, helper, worker] = table.entries;
+
+        expect(outer.parentKey).toBeUndefined();
+        expect(helper.parentKey).toBe(outer.key);
+        expect(worker.parentKey).toBe(outer.key);
+    });
+
+    test('Should preserve single-line nested functions and reject same-line non-enclosing columns.', () => {
+        // Column-mapped single-line nested arrow: `function outer(xs) { return xs.map(x => x * 2); }`
+        const outerFn = {
+            ...getFunction('app/src/a.js;outer', [1, 1]),
+            start: { line: 1, column: 19 },
+            end: { line: 1, column: 49 },
+        };
+        const innerFn = {
+            ...getFunction('app/src/a.js;outer/<anonymous>', [1, 1], 0),
+            start: { line: 1, column: 41 },
+            end: { line: 1, column: 46 },
+        };
+        // Line-only source map: single-line nested function shares `[1:0, 1:0]` with its parent.
+        const lineOnlyOuterFn = getFunction('app/src/b.js;outer', [1, 1]);
+        const lineOnlyInnerFn = getFunction('app/src/b.js;outer/inner', [1, 1], 2);
+        // Column-mapped same-line sibling inlined into an anonymous IIFE (ID check allows it, columns reject it).
+        const anonIifeFn = {
+            ...getFunction('app/src/c.js;<anonymous>', [1, 1]),
+            start: { line: 1, column: 40 },
+            end: { line: 1, column: 54 },
+        };
+        const sameLineSiblingFn = {
+            ...getFunction('app/src/c.js;sibling', [1, 1], 4),
+            start: { line: 1, column: 13 },
+            end: { line: 1, column: 25 },
+        };
+
+        const chunk = getChunk(DEBUG_ID_A, [
+            outerFn,
+            innerFn,
+            lineOnlyOuterFn,
+            lineOnlyInnerFn,
+            anonIifeFn,
+            sameLineSiblingFn,
+        ]);
+        const { table } = buildSymbolTable([chunk], READABLE_IDS);
+        const [outer, inner, lineOnlyOuter, lineOnlyInner, anonIife, sameLineSibling] =
+            table.entries;
+
+        expect(inner.parentKey).toBe(outer.key);
+        expect(lineOnlyInner.parentKey).toBe(lineOnlyOuter.key);
+        expect(anonIife.parentKey).toBeUndefined();
+        expect(sameLineSibling.parentKey).toBeUndefined();
+    });
+
+    test('Should reject inlining into an anonymous outer function when source ranges do not enclose.', () => {
+        const iifeFn = getFunction('app/src/a.js;<anonymous>', [1, 10]);
+        // Top-level sibling outside the IIFE, inlined into it by a minifier.
+        const helperFn = getFunction('app/src/a.js;helper', [12, 20], 0);
+        // Legitimate named function declared inside the IIFE.
+        const initFn = getFunction('app/src/a.js;init', [3, 8], 0);
+        const chunks = [getChunk(DEBUG_ID_A, [iifeFn, helperFn, initFn])];
+        const { table } = buildSymbolTable(chunks, READABLE_IDS);
+        const [iife, helper, init] = table.entries;
+
+        expect(iife.parentKey).toBeUndefined();
+        expect(helper.parentKey).toBeUndefined();
+        expect(init.parentKey).toBe(iife.key);
+    });
+
+    test('Should guard against inlining across unrelated scopes even without source maps.', () => {
+        const totalFn = getFunction('app/src/a.js;computeOrderTotal', undefined);
+        const discountFn = getFunction('app/src/a.js;applyLoyaltyDiscount', undefined, 0);
+        const outerFn = getFunction('app/src/a.js;outer', undefined);
+        const helperFn = getFunction('app/src/a.js;outer/helper', undefined, 2);
+        // Sibling `outer/worker` inlined into `outer/helper` with no source map.
+        const workerFn = getFunction('app/src/a.js;outer/worker', undefined, 3);
+        const chunks = [getChunk(DEBUG_ID_A, [totalFn, discountFn, outerFn, helperFn, workerFn])];
+        const { table } = buildSymbolTable(chunks, READABLE_IDS);
+        const [computeOrderTotal, applyLoyaltyDiscount, outer, helper, worker] = table.entries;
+
+        expect(computeOrderTotal.parentKey).toBeUndefined();
+        expect(applyLoyaltyDiscount.parentKey).toBeUndefined();
+        expect(outer.parentKey).toBeUndefined();
+        expect(helper.parentKey).toBe(outer.key);
+        expect(worker.parentKey).toBe(outer.key);
+    });
+
+    test('Should keep the real parent when a function is inlined in one chunk and nested in another.', () => {
+        // Chunk A: `outer/worker` is inlined into unrelated `caller` (so no valid parent here).
+        const chunkA = getChunk(DEBUG_ID_A, [
+            getFunction('app/src/a.js;caller', [60, 80]),
+            getFunction('app/src/a.js;outer/worker', [30, 40], 0),
+        ]);
+        // Chunk B: `outer/worker` appears inside its real enclosing parent `outer`.
+        const chunkB = getChunk(DEBUG_ID_B, [
+            getFunction('app/src/a.js;outer', [1, 50]),
+            getFunction('app/src/a.js;outer/worker', [30, 40], 0),
+        ]);
+
+        const { table } = buildSymbolTable([chunkA, chunkB], READABLE_IDS);
+        const outer = table.entries.find((entry) => entry.name === 'outer');
+        const worker = table.entries.find((entry) => entry.name === 'worker');
+
+        expect(worker?.parentKey).toBe(outer?.key);
+
+        // Reverse chunk order must produce the same result.
+        const reversed = buildSymbolTable([chunkB, chunkA], READABLE_IDS);
+        const reversedOuter = reversed.table.entries.find((entry) => entry.name === 'outer');
+        const reversedWorker = reversed.table.entries.find((entry) => entry.name === 'worker');
+
+        expect(reversedWorker?.parentKey).toBe(reversedOuter?.key);
+    });
+
+    test('Should prefer a tighter located parent across chunks over an outer or unlocated copy.', () => {
+        const chunkA = getChunk(DEBUG_ID_A, [
+            getFunction('app/src/a.js;outer', [1, 50]),
+            getFunction('app/src/a.js;outer/mid/leaf', [25, 30], 0),
+            getFunction('app/src/b.js;outer', undefined),
+            getFunction('app/src/b.js;outer/child', [10, 15], 2),
+        ]);
+        const chunkB = getChunk(DEBUG_ID_B, [
+            getFunction('app/src/a.js;outer', [1, 50]),
+            getFunction('app/src/a.js;outer/mid', [20, 40], 0),
+            getFunction('app/src/a.js;outer/mid/leaf', [25, 30], 1),
+            getFunction('app/src/b.js;outer', [1, 30]),
+            getFunction('app/src/b.js;outer/child', [10, 15], 3),
+        ]);
+        const { table } = buildSymbolTable([chunkA, chunkB], READABLE_IDS);
+        const outerA = table.entries.find(
+            (entry) => entry.sourceFile === 'app/src/a.js' && entry.name === 'outer',
+        );
+        const midA = table.entries.find(
+            (entry) => entry.sourceFile === 'app/src/a.js' && entry.name === 'mid',
+        );
+        const leafA = table.entries.find(
+            (entry) => entry.sourceFile === 'app/src/a.js' && entry.name === 'leaf',
+        );
+        const outerB = table.entries.find(
+            (entry) => entry.sourceFile === 'app/src/b.js' && entry.name === 'outer',
+        );
+        const childB = table.entries.find(
+            (entry) => entry.sourceFile === 'app/src/b.js' && entry.name === 'child',
+        );
+
+        expect(leafA?.parentKey).toBe(midA?.key);
+        expect(midA?.parentKey).toBe(outerA?.key);
+        expect(childB?.parentKey).toBe(outerB?.key);
+    });
+
+    test('Should not attach an inlined sibling to a non-enclosing grandparent when dropping unlocated copies.', () => {
+        const chunkA = getChunk(DEBUG_ID_A, [
+            getFunction('app/src/a.js;<anonymous>', [1, 10]),
+            // Unlocated inner anonymous function with an unrelated sibling inlined into it.
+            getFunction('app/src/a.js;<anonymous>#1', undefined, 0),
+            getFunction('app/src/a.js;helper', [20, 30], 1),
+        ]);
+        const chunkB = getChunk(DEBUG_ID_B, [getFunction('app/src/a.js;<anonymous>#1', [2, 8])]);
+        const { table } = buildSymbolTable([chunkA, chunkB], READABLE_IDS);
+        const helper = table.entries.find((entry) => entry.name === 'helper');
+
+        expect(helper?.parentKey).toBeUndefined();
+    });
+
+    test('Should resolve mixed nesting cleanly when a nested instrumented function was inlined into a sibling.', () => {
+        const callerFn = getFunction('app/src/a.js;caller', [30, 50]);
+        // Lives inside uninstrumented `uninstWrapper` (lines 1–20), inlined into `caller`.
+        const innerFn = getFunction('app/src/a.js;uninstWrapper/inner', [5, 10], 0);
+        // Sibling on the closing line of `uninstWrapper` (line-only map).
+        const trailingSiblingFn = getFunction('app/src/a.js;trailingSibling', [20, 20]);
+        // Line-only instrumented parent enclosing an uninstrumented child with exact AST columns.
+        const lineOnlyOuterFn = getFunction('app/src/b.js;outer', [1, 3]);
+        const chunk = getChunk(DEBUG_ID_A, [callerFn, innerFn, trailingSiblingFn, lineOnlyOuterFn]);
+        const uninstrumented = [
+            getUninstrumented('app/src/a.js;uninstWrapper', [1, 20]),
+            {
+                readableId: 'app/src/b.js;outer/gen',
+                start: { line: 2, column: 30 },
+                end: { line: 3, column: 2 },
+                parentReadableId: 'app/src/b.js;outer',
+            },
+        ];
+
+        const { table } = buildSymbolTable([chunk], READABLE_IDS, uninstrumented);
+        const keyToName = new Map<string, string>();
+        for (const entry of table.entries) {
+            keyToName.set(entry.key, entry.name);
+        }
+        const parents: Record<string, string | undefined> = {};
+        for (const entry of table.entries) {
+            parents[`${entry.sourceFile}:${entry.name}`] = entry.parentKey
+                ? keyToName.get(entry.parentKey)
+                : undefined;
+        }
+
+        expect(parents).toEqual({
+            'app/src/a.js:caller': undefined,
+            'app/src/a.js:uninstWrapper': undefined,
+            'app/src/a.js:inner': 'uninstWrapper',
+            'app/src/a.js:trailingSibling': undefined,
+            'app/src/b.js:outer': undefined,
+            'app/src/b.js:gen': 'outer',
+        });
     });
 });
 

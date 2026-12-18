@@ -35,6 +35,7 @@ import {
     viteWorkerReadableIds,
     viteWorkerUninstrumentedFunctions,
 } from './symbol-table/readable-ids';
+import { scanChunk } from './symbol-table/scan';
 import type { SymbolTablePayload, SymDbScope } from './symbol-table/serialize';
 import { hashFunctionId } from './transform/functionId';
 
@@ -93,11 +94,24 @@ export const values = [1, 2].map(function (value) {
 
 console.log(values, libGreet(), peerHello(), triple(2), sequence(1));
 `,
-    // webpack and rspack also cover a module ID with a query string.
+    // webpack and rspack also cover a module ID with a query string and minifier sibling inlining.
     'app/src/main-xpack.js': `import { render } from './component.js?query';
 import { values } from './main.js';
+import { computeOrderTotal } from './pricing.js';
 
-console.log(render(values.join(',')));
+console.log(render(values.join(',')), computeOrderTotal(25, 4, 'gold'));
+`,
+    'app/src/pricing.js': `function applyLoyaltyDiscount(subtotal, tier) {
+    const rate = tier === 'gold' ? 0.2 : 0.05;
+    return subtotal * (1 - rate);
+}
+
+export function computeOrderTotal(unitPrice, quantity, tier) {
+    const subtotal = unitPrice * quantity;
+    const discounted = applyLoyaltyDiscount(subtotal, tier);
+    const tax = discounted * 0.08;
+    return discounted + tax;
+}
 `,
     'app/src/math.js': `export function add(a, b) {
     const double = (value) => {
@@ -826,10 +840,11 @@ describe('Live Debugger symbol table', () => {
             }
 
             let minifiedTable: SymbolTablePayload | undefined;
+            let minifiedOutputDir: string;
 
             beforeAll(async () => {
                 const variant = exceptionReplay ? 'rspack-production-er' : 'rspack-production';
-                const outDir = getOutDir(appDir, variant);
+                minifiedOutputDir = getOutDir(appDir, variant);
                 const dumpPath = path.resolve(workingDir, `symbol-table.${variant}.json`);
 
                 minifiedTable = await buildWithSymbolTable(dumpPath, async () => {
@@ -841,7 +856,7 @@ describe('Live Debugger symbol table', () => {
                     });
                     const config = configRspack({
                         workingDir: appDir,
-                        outDir,
+                        outDir: minifiedOutputDir,
                         entry: { main: './src/main-xpack.js' },
                         plugins: [sourceMapLoaderPlugin, plugin],
                     });
@@ -883,6 +898,49 @@ describe('Live Debugger symbol table', () => {
                 expect(triple?.startLine).toBe(9);
                 expect(triple?.endLine).toBeGreaterThanOrEqual(9);
                 expect(triple?.endLine).toBeLessThanOrEqual(10);
+            });
+
+            test('Should keep a top-level sibling at module scope when minified production builds inline it.', async () => {
+                const functions = flattenScopes(minifiedTable?.scopes);
+                const discountId = hashFunctionId('app/src/pricing.js;applyLoyaltyDiscount');
+                const totalId = hashFunctionId('app/src/pricing.js;computeOrderTotal');
+
+                // Verify the production minifier actually nested the sibling hooks inside its caller.
+                const outputFiles = await glob('**/*.js', {
+                    cwd: minifiedOutputDir,
+                    absolute: true,
+                });
+                let inlinedParentId: string | undefined;
+                for (const file of outputFiles) {
+                    const content = readFileSync(file);
+                    const chunkFunctions = scanChunk(content).functions;
+                    const scannedDiscount = chunkFunctions.find(
+                        (fn) => fn.functionId === discountId,
+                    );
+                    if (scannedDiscount?.parentIndex !== undefined) {
+                        inlinedParentId = chunkFunctions[scannedDiscount.parentIndex]?.functionId;
+                    }
+                }
+                expect(inlinedParentId).toBe(totalId);
+
+                expect(functions).toContainEqual(
+                    expect.objectContaining({
+                        sourceFile: 'app/src/pricing.js',
+                        name: 'applyLoyaltyDiscount',
+                        startLine: 1,
+                        endLine: 4,
+                        parentName: undefined,
+                    }),
+                );
+                expect(functions).toContainEqual(
+                    expect.objectContaining({
+                        sourceFile: 'app/src/pricing.js',
+                        name: 'computeOrderTotal',
+                        startLine: 6,
+                        endLine: 11,
+                        parentName: undefined,
+                    }),
+                );
             });
         },
     );
