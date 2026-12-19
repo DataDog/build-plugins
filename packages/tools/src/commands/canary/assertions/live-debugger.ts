@@ -17,7 +17,7 @@ import type { CanaryVariant, CommandResult } from '../types';
 // How a phase's instrumented builds use Live Debugger, which the canary checks.
 export type LiveDebuggerExpectations = {
     // Whether instrumented functions report the exceptions that leave them to
-    // Exception Replay, through `$dc.<id>`, instead of to probes, through `.$ddt`.
+    // Exception Replay, through `$dc1.<id>`, instead of to probes, through `.$ddt`.
     exceptionReplay: boolean;
     // Whether the build emits source maps. Without them, the symbols have no line
     // numbers, and Live Debugger warns about it.
@@ -133,7 +133,7 @@ const escapeRegExp = (value: string): string => value.replace(/[$()*+.?[\\\]^{|}
 const FUNCTION_ID_PATTERN = `[A-Za-z][A-Za-z0-9_]{${FUNCTION_ID_HASH_LENGTH - 1}}`;
 
 // The hook that the catch block of every instrumented function calls: Exception
-// Replay's `$dc.<id>(...)`, or else `.$ddt(...)`, which reports the exception to probes.
+// Replay's `$dc1.<id>(...)`, or else `.$ddt(...)`, which reports the exception to probes.
 const getExceptionHooks = (exceptionReplay: boolean) => {
     const catchGlobal = escapeRegExp(LIVE_DEBUGGER_CATCH_GLOBAL);
     const throwMethod = escapeRegExp(LIVE_DEBUGGER_THROW_METHOD);

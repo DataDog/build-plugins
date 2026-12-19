@@ -69,7 +69,7 @@ describe('Live Debugger symbol table', () => {
         const namedId = 'app/src/a.js;add';
         const namedFunctionId = hashFunctionId(namedId);
         const instrumented = (functionId: string) =>
-            `function f(){let p=globalThis.$dd?.${functionId}?.();try{}catch(e){throw p?.$ddt(e),e}}`;
+            `function f(){let p=globalThis.$dd1?.${functionId}?.();try{}catch(e){throw p?.$ddt(e),e}}`;
         const code = [namedFunctionId, 'unnamed00001', 'unnamed00002', 'unnamed00001']
             .map(instrumented)
             .join('\n');
@@ -96,7 +96,7 @@ describe('Live Debugger symbol table', () => {
         await mkdir(gitDir);
         const namedId = 'app/src/a.js;add';
         const namedFunctionId = hashFunctionId(namedId);
-        const code = `function f(){let p=globalThis.$dd?.${namedFunctionId}?.();try{}catch(e){throw p?.$ddt(e),e}}`;
+        const code = `function f(){let p=globalThis.$dd1?.${namedFunctionId}?.();try{}catch(e){throw p?.$ddt(e),e}}`;
         const filepath = path.resolve(workingDir, 'dist/main.js');
         await outputFile(filepath, code);
 

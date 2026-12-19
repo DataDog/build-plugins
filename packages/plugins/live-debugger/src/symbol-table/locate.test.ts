@@ -10,8 +10,8 @@ import { scanChunk } from './scan';
 
 // A minified function: `body` stands for the original code of its body.
 const FUNCTION_ID = 'AaBbCcDdEeF1';
-const CODE = `let p=globalThis.$dd?.${FUNCTION_ID}?.();try{body}catch(e){throw p?.$ddt(e),e}`;
-const PROBE = CODE.indexOf('globalThis.$dd');
+const CODE = `let p=globalThis.$dd1?.${FUNCTION_ID}?.();try{body}catch(e){throw p?.$ddt(e),e}`;
+const PROBE = CODE.indexOf('globalThis.$dd1');
 const BODY = CODE.indexOf('body');
 const THROW = CODE.indexOf('?.$ddt');
 const CATCH = CODE.indexOf('catch');

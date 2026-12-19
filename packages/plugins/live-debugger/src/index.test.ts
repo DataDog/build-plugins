@@ -130,7 +130,7 @@ describe('getLiveDebuggerPlugin', () => {
 
                 // The first file WITH functions should still be instrumented
                 const result = handler('function f() { return 1; }', '/src/utils.ts');
-                expect(result?.code).toContain('globalThis.$dd');
+                expect(result?.code).toContain('globalThis.$dd1');
             });
         });
 
@@ -164,7 +164,7 @@ describe('getLiveDebuggerPlugin', () => {
 
                 // First file with functions — within limit
                 const result1 = handler('function f() { return 1; }', '/src/a.ts');
-                expect(result1?.code).toContain('globalThis.$dd');
+                expect(result1?.code).toContain('globalThis.$dd1');
 
                 // Second file with functions — exceeds limit, left unchanged
                 const result2 = handler('function g() { return 2; }', '/src/b.ts');
@@ -206,8 +206,8 @@ describe('getLiveDebuggerPlugin', () => {
             const depth0 = getHandler(makeOptions({ exportedOnlyDepth: 0 }))(code, '/src/api.ts');
             const depth1 = getHandler(makeOptions({ exportedOnlyDepth: 1 }))(code, '/src/api.ts');
 
-            expect(depth0?.code.match(/globalThis\.\$dd\?\./g)).toHaveLength(1);
-            expect(depth1?.code.match(/globalThis\.\$dd\?\./g)).toHaveLength(2);
+            expect(depth0?.code.match(/globalThis\.\$dd1\?\./g)).toHaveLength(1);
+            expect(depth1?.code.match(/globalThis\.\$dd1\?\./g)).toHaveLength(2);
         });
 
         it('should still collect uninstrumented symbols for files without exports when symbol collection is enabled', () => {
@@ -264,7 +264,7 @@ describe('getLiveDebuggerPlugin', () => {
             const handler = getHandler(makeOptions({ include: [/\.tsx?$/] }));
             const code = 'function f() { return 1; }';
 
-            expect(handler(code, '/src/utils.ts')?.code).toContain('globalThis.$dd');
+            expect(handler(code, '/src/utils.ts')?.code).toContain('globalThis.$dd1');
         });
 
         it.each(DEFAULT_FILE_EXTENSIONS)(
@@ -273,7 +273,7 @@ describe('getLiveDebuggerPlugin', () => {
                 const handler = getHandler(makeOptions({ include: [], exclude: [] }));
                 const code = 'function f() { return 1; }';
 
-                expect(handler(code, `/src/utils${extension}`)?.code).toContain('globalThis.$dd');
+                expect(handler(code, `/src/utils${extension}`)?.code).toContain('globalThis.$dd1');
             },
         );
 
@@ -287,7 +287,7 @@ describe('getLiveDebuggerPlugin', () => {
             const code = 'function f() { return 1; }';
 
             expect(handler(code, '/project/src/styles.css')).toBeNull();
-            expect(handler(code, '/project/src/utils.ts')?.code).toContain('globalThis.$dd');
+            expect(handler(code, '/project/src/utils.ts')?.code).toContain('globalThis.$dd1');
         });
 
         it('should process a custom file extension', () => {
@@ -300,7 +300,7 @@ describe('getLiveDebuggerPlugin', () => {
             );
             const code = 'function f() { return 1; }';
 
-            expect(handler(code, '/project/src/component.vue')?.code).toContain('globalThis.$dd');
+            expect(handler(code, '/project/src/component.vue')?.code).toContain('globalThis.$dd1');
             expect(handler(code, '/project/src/utils.ts')).toBeNull();
         });
 
@@ -314,7 +314,7 @@ describe('getLiveDebuggerPlugin', () => {
             );
             const code = 'function f() { return 1; }';
 
-            expect(handler(code, '/project/src/anything.xyz')?.code).toContain('globalThis.$dd');
+            expect(handler(code, '/project/src/anything.xyz')?.code).toContain('globalThis.$dd1');
         });
 
         it('should match file extensions case-insensitively before an ID query', () => {
@@ -322,7 +322,7 @@ describe('getLiveDebuggerPlugin', () => {
             const code = 'function f() { return 1; }';
 
             expect(handler(code, '/src/component.TSX?loader=transformed')?.code).toContain(
-                'globalThis.$dd',
+                'globalThis.$dd1',
             );
         });
 
@@ -343,7 +343,7 @@ describe('getLiveDebuggerPlugin', () => {
             const code = 'function f() { return 1; }';
             const projectRoot = process.cwd();
 
-            expect(handler(code, `${projectRoot}/src/utils.ts`)?.code).toContain('globalThis.$dd');
+            expect(handler(code, `${projectRoot}/src/utils.ts`)?.code).toContain('globalThis.$dd1');
             expect(handler(code, `${projectRoot}/vendor/lib.ts`)).toBeNull();
         });
 
@@ -357,7 +357,7 @@ describe('getLiveDebuggerPlugin', () => {
             const code = 'function f() { return 1; }';
             const projectRoot = process.cwd();
 
-            expect(handler(code, `${projectRoot}/src/utils.ts`)?.code).toContain('globalThis.$dd');
+            expect(handler(code, `${projectRoot}/src/utils.ts`)?.code).toContain('globalThis.$dd1');
             expect(handler(code, `${projectRoot}/vendor/lib.ts`)).toBeNull();
         });
     });
@@ -390,7 +390,7 @@ describe('getLiveDebuggerPlugin', () => {
                 code: string;
             };
 
-            expect(result.code).toContain('globalThis.$dd&&$dd.');
+            expect(result.code).toContain('globalThis.$dd1&&$dd1.');
             expect(result.code).not.toContain('?.');
         });
 
@@ -415,7 +415,7 @@ describe('getLiveDebuggerPlugin', () => {
                 code: string;
             };
 
-            expect(result.code).toContain('globalThis.$dd&&$dd.');
+            expect(result.code).toContain('globalThis.$dd1&&$dd1.');
             expect(result.code).not.toContain('?.');
         });
 
@@ -450,7 +450,7 @@ describe('getLiveDebuggerPlugin', () => {
                     code: string;
                 };
 
-                expect(result.code).toContain('globalThis.$dd&&$dd.');
+                expect(result.code).toContain('globalThis.$dd1&&$dd1.');
                 expect(result.code).not.toContain('?.');
             },
         );
@@ -518,9 +518,9 @@ describe('getLiveDebuggerPlugin', () => {
             expect(result.map).toBeDefined();
 
             const lines = result.code.split('\n');
-            const entryLineIndex = lines.findIndex((line) => line.includes('globalThis.$dd?.'));
+            const entryLineIndex = lines.findIndex((line) => line.includes('globalThis.$dd1?.'));
             expect(entryLineIndex).toBeGreaterThan(-1);
-            const entryColumn = lines[entryLineIndex].indexOf('globalThis.$dd?.');
+            const entryColumn = lines[entryLineIndex].indexOf('globalThis.$dd1?.');
 
             const { originalPositionFor, TraceMap } = await import('@jridgewell/trace-mapping');
             const traceMap = new TraceMap(

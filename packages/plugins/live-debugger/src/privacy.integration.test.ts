@@ -68,7 +68,7 @@ type ProbeHandle = ((value?: unknown) => unknown) & { $ddt: () => void };
 type BundleGlobals = {
     circularProject?: CircularProject;
     $DD_A_Q?: string[][];
-    $dd?: Record<string, () => ProbeHandle>;
+    $dd1?: Record<string, () => ProbeHandle>;
 };
 
 const workingDirs: Record<Variant, Partial<Record<Target, string>>> = {
@@ -129,7 +129,7 @@ const summarize = (project: CircularProject) => {
 
 // Stand-in for the Browser Debugger SDK with an active probe on every function.
 const recordProbes = (globals: BundleGlobals, events: ProbeEvent[]) => {
-    globals.$dd = new global.Proxy<Record<string, () => ProbeHandle>>(
+    globals.$dd1 = new global.Proxy<Record<string, () => ProbeHandle>>(
         {},
         {
             get: (_, prop) => {

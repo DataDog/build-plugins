@@ -28,26 +28,26 @@ A few invariants to keep in mind when changing the transform:
 
 -   **Lazy peer dependencies**: Babel packages and `magic-string` are optional peer dependencies. Keep them lazy-loaded so consumers who don't use Live Debugger don't need them installed.
 -   **Source maps**: Changes to wrappers, returns, or error handling should preserve source maps (see [`src/sourcemap.integration.test.ts`](./src/sourcemap.integration.test.ts)).
--   **Dormant path and RUM privacy**: Keep `$dd` and `$dc` lookups as identifier property accesses guarded by `globalThis.$dd` / `globalThis.$dc` (`globalThis.$dd?.<id>?.(...)` on ES2020+ targets, falling back to `globalThis.$dd && $dd.<id>` on older targets). Function IDs are valid JS identifiers with zero string literals, so RUM privacy leaves them untouched without needing call-argument exclusions.
--   **Symbol scan markers**: Every instrumented function must have one `globalThis.$dd?.<id>` (or `globalThis.$dd && $dd.<id>`) lookup at the start and one `catch(e){...$ddt(e` (or `globalThis.$dc?.<id>?.(` / `globalThis.$dc && $dc.<id> && $dc.<id>(`) call at the end, anchored to the body's braces.
+-   **Dormant path and RUM privacy**: Keep `$dd1` and `$dc1` lookups as identifier property accesses guarded by `globalThis.$dd1` / `globalThis.$dc1` (`globalThis.$dd1?.<id>?.(...)` on ES2020+ targets, falling back to `globalThis.$dd1 && $dd1.<id>` on older targets). Function IDs are valid JS identifiers with zero string literals, so RUM privacy leaves them untouched without needing call-argument exclusions.
+-   **Symbol scan markers**: Every instrumented function must have one `globalThis.$dd1?.<id>` (or `globalThis.$dd1 && $dd1.<id>`) lookup at the start and one `catch(e){...$ddt(e` (or `globalThis.$dc1?.<id>?.(` / `globalThis.$dc1 && $dc1.<id> && $dc1.<id>(`) call at the end, anchored to the body's braces.
 
 ## Hook contract
 
-The generated code calls these runtime globals provided by the Browser Debugger SDK:
+The generated code calls these ABI-versioned runtime globals provided by the Browser Debugger SDK (current `LIVE_DEBUGGER_ABI = 1`, defined in `packages/core/src/constants.ts`):
 
 ```js
 // Registry of active entry factories (`undefined` when no probes are active)
-globalThis.$dd?.<functionId>?.(args?, self?) // -> handle | undefined
+globalThis.$dd1?.<functionId>?.(args?, self?) // -> handle | undefined
 
 // Per-invocation callable return handle, with a throw method attached
 handle(value?, frame?, self?) // -> value
 handle.$ddt(error, args?, self?)
 
 // Replaces handle.$ddt when exceptionReplay is enabled (Proxy mapping functionId -> catch handler)
-globalThis.$dc?.<functionId>?.(error, handle, args?, self?)
+globalThis.$dc1?.<functionId>?.(error, handle, args?, self?)
 ```
 
-Optional trailing arguments are omitted when unused, or passed as `0` when a later argument is present (`0` is a falsy placeholder for `args` or `frame`; `value` and `self` are never falsy-coerced). `handle(...)` combines in-scope locals and reassigned parameters into one `frame` object, which the SDK partitions using the entry argument keys. `handle(...)` and `handle.$ddt(...)` omit `self` and reassigned parameters unless they may have changed (reassigned parameters, `arguments`/`eval`, or the `$dd_t` receiver alias in derived constructors). Changing hook signatures is a breaking change that must be released together with the Browser Debugger SDK.
+Optional trailing arguments are omitted when unused, or passed as `0` when a later argument is present (`0` is a falsy placeholder for `args` or `frame`; `value` and `self` are never falsy-coerced). `handle(...)` combines in-scope locals and reassigned parameters into one `frame` object, which the SDK partitions using the entry argument keys. `handle(...)` and `handle.$ddt(...)` omit `self` and reassigned parameters unless they may have changed (reassigned parameters, `arguments`/`eval`, or the `$dd_t` receiver alias in derived constructors). Each chunk's runtime bootstrap also sets bit `1 << (LIVE_DEBUGGER_ABI - 1)` in `globalThis.__DD_LIVE_DEBUGGER_BUILD__.abis`. The SDK must leave `__DD_LIVE_DEBUGGER_BUILD__` as a plain, extensible object (never freeze or seal it), because subsequent chunks — including lazy chunks loaded after `init()` — write their bit into `.abis` in strict mode. Note that the SDK reads `abis` during `init()`, so chunks loaded afterwards still record their bit for later inspection, and legacy chunks built before ABI versioning never set a bit. Breaking changes to the call contract must bump `LIVE_DEBUGGER_ABI` in `packages/core/src/constants.ts` and be released together with `@datadog/browser-debugger`; mismatched versions fall back to a safe dormant no-op.
 
 ## Function IDs
 
@@ -57,7 +57,7 @@ Outside the plugin, IDs are opaque and mapped back to files and names via the up
 
 ## Symbols
 
-After a production build, [`src/symbol-table`](./src/symbol-table) scans emitted JS chunks for `$dd.<id>` and `.$ddt`/`$dc.<id>` pairs, resolves line ranges from final source maps, restores file paths and display names from bundler-cached readable IDs, and uploads them to Datadog's Symbol Database. Errors log warnings and never fail the build.
+After a production build, [`src/symbol-table`](./src/symbol-table) scans emitted JS chunks for `$dd1.<id>` and `.$ddt`/`$dc1.<id>` pairs, resolves line ranges from final source maps, restores file paths and display names from bundler-cached readable IDs, and uploads them to Datadog's Symbol Database. Errors log warnings and never fail the build.
 
 To inspect the generated symbols locally without waiting on an upload:
 

@@ -123,7 +123,7 @@ module.exports = {
 
 ## Live Debugger Function IDs
 
-When the [Live Debugger plugin](/packages/plugins/live-debugger) is enabled, every instrumented function looks up its function ID as an identifier property on `globalThis.$dd` (and `globalThis.$dc` with Exception Replay) rather than a string literal. Because no string literals are emitted for Live Debugger instrumentation, the privacy plugin leaves instrumented hooks untouched and out of the allowlist without any special-case exclusion.
+When the [Live Debugger plugin](/packages/plugins/live-debugger) is enabled, every instrumented function looks up its function ID as an identifier property on `globalThis.$dd1` (and `globalThis.$dc1` with Exception Replay) rather than a string literal. Because no string literals are emitted for Live Debugger instrumentation, the privacy plugin leaves instrumented hooks untouched and out of the allowlist without any special-case exclusion.
 
 ## Known Limitations
 

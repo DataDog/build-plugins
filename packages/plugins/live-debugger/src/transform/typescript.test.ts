@@ -81,7 +81,7 @@ const runModule = (code: string, filePath: string, decorators: DecoratorSyntax):
                 return { type, props, children };
             },
         },
-        $dd: new global.Proxy(
+        $dd1: new global.Proxy(
             {},
             {
                 get: () => () => {

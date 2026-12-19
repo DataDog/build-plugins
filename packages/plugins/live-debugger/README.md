@@ -117,11 +117,11 @@ The Live Debugger plugin automatically instruments all JavaScript functions in y
 
 Each instrumented function gets:
 - A 12-character function ID (`[A-Za-z][A-Za-z0-9_]{11}`), which stays the same across builds until the function is renamed or moved
-- An entry probe lookup and parameter capture via `globalThis.$dd?.<id>?.(...)`, which returns a callable invocation handle (or `undefined` if no probes trigger)
+- An entry probe lookup and parameter capture via `globalThis.$dd1?.<id>?.(...)`, which returns a callable invocation handle (or `undefined` if no probes trigger)
 - Return value tracking with local variable capture via calling that handle (`$dd_p0(...)`)
-- Exception tracking via `$dd_p0?.$ddt(...)`, or via `globalThis.$dc?.<id>?.(...)` when [`exceptionReplay`](#livedebuggerexceptionreplay) is enabled
+- Exception tracking via `$dd_p0?.$ddt(...)`, or via `globalThis.$dc1?.<id>?.(...)` when [`exceptionReplay`](#livedebuggerexceptionreplay) is enabled
 
-When no probes are active anywhere, `globalThis.$dd` is `undefined`, so the lookup short-circuits immediately with no allocation. When probes exist for a function but none trigger an entry (due to sampling, conditions, or budgets), the entry call returns `undefined` and skips the exit hooks too. On build targets that don't preserve ES2020 optional chaining, the plugin automatically emits an ES2015-compatible `&&` fallback. See [Invocation handles](#invocation-handles).
+When no probes are active anywhere, `globalThis.$dd1` is `undefined`, so the lookup short-circuits immediately with no allocation. When probes exist for a function but none trigger an entry (due to sampling, conditions, or budgets), the entry call returns `undefined` and skips the exit hooks too. On build targets that don't preserve ES2020 optional chaining, the plugin automatically emits an ES2015-compatible `&&` fallback. See [Invocation handles](#invocation-handles).
 
 **Example transformation:**
 
@@ -134,7 +134,7 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd1?.U45GE08JBgfF?.({a, b}, this);
     try {
         const sum = a + b;
         return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
@@ -383,10 +383,10 @@ liveDebugger: {
 
 > default: `false`
 
-When `true`, every instrumented function also reports the exceptions that leave it, whether or not a probe is active, so the Browser Debugger SDK can capture the arguments of each frame an error passes through (Exception Replay). The catch block of each instrumented function calls `globalThis.$dc?.<id>` instead of `$dd_p0?.$ddt`, with the error, invocation handle, arguments, and receiver, so active probes get the exception too:
+When `true`, every instrumented function also reports the exceptions that leave it, whether or not a probe is active, so the Browser Debugger SDK can capture the arguments of each frame an error passes through (Exception Replay). The catch block of each instrumented function calls `globalThis.$dc1?.<id>` instead of `$dd_p0?.$ddt`, with the error, invocation handle, arguments, and receiver, so active probes get the exception too:
 
 ```javascript
-catch ($dd_e) { throw globalThis.$dc?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
+catch ($dd_e) { throw globalThis.$dc1?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
 ```
 
 The call only runs when an exception leaves the function, so it adds no measurable cost to calls that don't throw. It repeats each function's ID and arguments, which grows the uncompressed output but compresses well. See [Bundle size impact](#bundle-size-impact), and the [Exception Replay examples](./EXAMPLES.md#exception-replay).
@@ -440,17 +440,17 @@ To keep the chunk graph close to an uninstrumented build, compare the total size
 
 ## Runtime requirements
 
-The instrumented code reads two runtime globals provided by the **Datadog Browser Debugger SDK** (`@datadog/browser-debugger`): `$dd` (an object mapping active function IDs to entry factories, or `undefined` when no probes are active) and `$dc` (a Proxy used for exception reporting when [`exceptionReplay`](#livedebuggerexceptionreplay) is enabled).
+The instrumented code reads two versioned runtime globals provided by the **Datadog Browser Debugger SDK** (`@datadog/browser-debugger`): `$dd1` (an object mapping active function IDs to entry factories, or `undefined` when no probes are active) and `$dc1` (a Proxy used for exception reporting when [`exceptionReplay`](#livedebuggerexceptionreplay) is enabled). The numeric suffix is the runtime contract version (`1`), so mismatched plugin and SDK versions fall back to a safe dormant no-op.
 
 ### Safe fallback when the SDK is absent
 
-Every instrumented function guards its `$dd` lookup on `globalThis.$dd`:
+Every instrumented function guards its `$dd1` lookup on `globalThis.$dd1`:
 
 ```javascript
-let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+let $dd_p0 = globalThis.$dd1?.U45GE08JBgfF?.({a, b}, this);
 ```
 
-This ensures that instrumented code never crashes, even if the SDK has not been loaded. Without the SDK, `globalThis.$dd` is `undefined`, so `$dd_p0` is `undefined` and all return and throw hooks are skipped. The Exception Replay catch hook has its own `globalThis.$dc` guard, so it's skipped until the SDK defines it.
+This ensures that instrumented code never crashes, even if the SDK has not been loaded or uses a different runtime version. Without a matching SDK, `globalThis.$dd1` is `undefined`, so `$dd_p0` is `undefined` and all return and throw hooks are skipped. The Exception Replay catch hook has its own `globalThis.$dc1` guard, so it's skipped until a matching SDK defines it.
 
 This also covers instrumented code that runs in another global scope than the page, such as a sandboxed iframe, a worker built from a string, or a function converted to a string and evaluated elsewhere. That code runs normally, but its probes can't fire unless the Browser Debugger SDK is initialized in the same global scope.
 
@@ -459,25 +459,30 @@ This also covers instrumented code that runs in another global scope than the pa
 The plugin injects code into every output chunk that defines a `__DD_LIVE_DEBUGGER_BUILD__` global, which the Browser Debugger SDK reads during `init()`:
 
 ```javascript
-if (typeof globalThis.__DD_LIVE_DEBUGGER_BUILD__ === 'undefined') {
+if (
+    typeof globalThis.__DD_LIVE_DEBUGGER_BUILD__ !== 'object' ||
+    !globalThis.__DD_LIVE_DEBUGGER_BUILD__
+) {
     globalThis.__DD_LIVE_DEBUGGER_BUILD__ = {
         service: 'my-app',
         debugId: '<debug ID of the chunk>',
     };
 }
+globalThis.__DD_LIVE_DEBUGGER_BUILD__.abis |= 1;
 ```
 
 - `service` is the [`metadata.service`](#metadataservice) value. It is omitted when `metadata.service` is not set.
 - `debugId` is the debug ID of the chunk that defined the global: the same value the [RUM plugin](/packages/plugins/rum#rumsourcecodecontextdebugid) injects into that chunk and that its source map is uploaded with. It is only included when debug IDs are enabled, with the top-level [`sourcemaps.debugId`](/#sourcemaps) option or with `rum.sourceCodeContext.debugId`.
+- `abis` is a bitmask of every runtime version loaded on the page. Every chunk sets its bit so pages mixing chunks from different plugin versions record every loaded version.
 
-The global is defined even when all the fields are omitted. The first chunk to execute defines it and later chunks leave it untouched. All the source maps of a build are uploaded with the same git metadata, so the debug ID of any of its chunks identifies the build's repository and commit.
+The global is defined even when `service` and `debugId` are omitted. The first chunk to execute sets `service` and `debugId`; later chunks leave them untouched while still recording their bit in `abis`. All the source maps of a build are uploaded with the same git metadata, so the debug ID of any of its chunks identifies the build's repository and commit.
 
 ### Invocation handles
 
-Each instrumented function keeps a function-scoped binding (`$dd_p0`) for the active call. When a probe is registered for that function, `globalThis.$dd.<functionId>(args, self)` runs the entry hooks and returns a callable handle function for that invocation (with a `$ddt` method attached for exceptions). Because the binding is local to each call, concurrent asynchronous invocations pair their own entry and exit hooks even when they finish out of order.
+Each instrumented function keeps a function-scoped binding (`$dd_p0`) for the active call. When a probe is registered for that function, `globalThis.$dd1.<functionId>(args, self)` runs the entry hooks and returns a callable handle function for that invocation (with a `$ddt` method attached for exceptions). Because the binding is local to each call, concurrent asynchronous invocations pair their own entry and exit hooks even when they finish out of order.
 
 When no probe produces an entry (due to sampling, entry conditions, or lifetime budgets), the entry call returns `undefined` and the return and throw hooks are skipped. The SDK retains the receiver and arguments passed at entry, so exit hooks only receive reassigned parameters or an updated receiver when they may have changed (see [Reassigned parameters](./EXAMPLES.md#reassigned-parameters)).
 
 ### Activating probes
 
-When the Debugger SDK loads and `DD_DEBUGGER.init()` is called, it initializes `$dd` (populated whenever at least one probe is active, `undefined` when dormant) and `$dc` (for Exception Replay). Probes begin working immediately on the next function invocation — no rebuild required. The ordering of SDK initialization vs. application code execution does not matter.
+When the Debugger SDK loads and `DD_DEBUGGER.init()` is called, it initializes `$dd1` (populated whenever at least one probe is active, `undefined` when dormant) and `$dc1` (for Exception Replay). Probes begin working immediately on the next function invocation — no rebuild required. The ordering of SDK initialization vs. application code execution does not matter.
