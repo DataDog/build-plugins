@@ -81,8 +81,8 @@ const createOffsetConverter = (code: string) => {
 };
 
 /**
- * Map the scanned functions to their original positions. The transform anchors the `$dd.<id>`
- * lookup to the body's opening brace, and the `.$ddt` or `$dc.<id>` call to its closing brace
+ * Map the scanned functions to their original positions. The transform anchors the `$dd1.<id>`
+ * lookup to the body's opening brace, and the `.$ddt` or `$dc1.<id>` call to its closing brace
  * when the body is a block. When a marker isn't mapped, the closest mapped token inside the function is used.
  */
 export const locateFunctions = (

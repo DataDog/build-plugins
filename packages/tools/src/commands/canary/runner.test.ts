@@ -96,11 +96,11 @@ const writeVariantOutputs = async (root: string): Promise<void> => {
     await outputFile(controlPath, 'function app() { return 1; }');
     await outputFile(
         allFunctionsPath,
-        'function app() { globalThis.$dd?.AppFnId00001?.(); return 1; }',
+        'function app() { globalThis.$dd1?.AppFnId00001?.(); return 1; }',
     );
     await outputFile(
         namedOnlyPath,
-        'function app() { globalThis.$dd?.AppFnId00001?.(); return 1; }',
+        'function app() { globalThis.$dd1?.AppFnId00001?.(); return 1; }',
     );
 };
 
@@ -192,9 +192,9 @@ describe('canary runner', () => {
         await outputFile(controlPath, 'function app() { return 1; }');
         await outputFile(
             allFunctionsPath,
-            'function app() { globalThis.$dd?.AppFnId00001?.(); return 1; }',
+            'function app() { globalThis.$dd1?.AppFnId00001?.(); return 1; }',
         );
-        await outputFile(namedOnlyPath, 'function app() { globalThis.$dd?.A?.(); return 1; }');
+        await outputFile(namedOnlyPath, 'function app() { globalThis.$dd1?.A?.(); return 1; }');
 
         const commands: string[] = [];
         const runCommand: RunCommand = async (spec) => {
@@ -245,7 +245,7 @@ describe('canary runner', () => {
             deltaPercent: 10,
         });
         expect(report.phases[0]?.comparisons['named-only'].rawBytes.delta).toBe(
-            Buffer.byteLength('globalThis.$dd?.A?.(); '),
+            Buffer.byteLength('globalThis.$dd1?.A?.(); '),
         );
         expect(commands).toHaveLength(6);
         expect(cleanupOrder).toEqual(['second', 'first']);
@@ -307,11 +307,11 @@ describe('canary runner', () => {
         await outputFile(controlPath, 'function app() { return 1; }');
         await outputFile(
             allFunctionsPath,
-            'function app() { globalThis.$dd?.abcdefghijkl?.(); return 1; }',
+            'function app() { globalThis.$dd1?.abcdefghijkl?.(); return 1; }',
         );
         await outputFile(
             namedOnlyPath,
-            'function app() { globalThis.$dd?.abcdefghijkl?.(); return 1; }',
+            'function app() { globalThis.$dd1?.abcdefghijkl?.(); return 1; }',
         );
 
         const commands: string[] = [];
@@ -404,11 +404,11 @@ describe('canary runner', () => {
         await outputFile(controlPath, 'function app() { return 1; }');
         await outputFile(
             allFunctionsPath,
-            'function app() { globalThis.$dd?.abcdefghijkl?.(); return 1; }',
+            'function app() { globalThis.$dd1?.abcdefghijkl?.(); return 1; }',
         );
         await outputFile(
             namedOnlyPath,
-            'function app() { globalThis.$dd?.abcdefghijkl?.(); return 1; }',
+            'function app() { globalThis.$dd1?.abcdefghijkl?.(); return 1; }',
         );
 
         const steps: string[] = [];

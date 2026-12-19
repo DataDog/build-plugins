@@ -9,9 +9,9 @@ import { FUNCTION_ID_HASH_LENGTH, LIVE_DEBUGGER_THROW_METHOD } from '../constant
 // An instrumented function found in a chunk's code.
 export type ScannedFunction = {
     functionId: string;
-    // Offset of the `globalThis.$dd?.<id>` / `$dd.<id>` marker at the start of the function's body.
+    // Offset of the `globalThis.$dd1?.<id>` / `$dd1.<id>` marker at the start of the function's body.
     probeOffset: number;
-    // Offset of `?.$ddt(` / `.$ddt(` (non-ER) or `globalThis.$dc...` (ER) at the end of the body.
+    // Offset of `?.$ddt(` / `.$ddt(` (non-ER) or `globalThis.$dc1...` (ER) at the end of the body.
     endOffset: number | undefined;
     // Index of the enclosing instrumented function in the same list.
     parentIndex: number | undefined;
@@ -32,12 +32,12 @@ const FUNCTION_ID_PATTERN = `[A-Za-z][A-Za-z0-9_]{${FUNCTION_ID_HASH_LENGTH - 1}
 const IDENT_PATTERN = '[A-Za-z_$][\\w$]*';
 
 // Single-pass scanner for the three instrumentation markers:
-//   1. Entry probe lookup (anchored on `globalThis.$dd`, ES2020 `?.` or ES2015 `&&`):
+//   1. Entry probe lookup (anchored on `globalThis.$dd1`, ES2020 `?.` or ES2015 `&&`):
 //      -> capture group 1 (`startId`)
 //   2. Non-ER throw call inside the injected `catch(e){...p?.$ddt(e...}` block
 //      (error binding `\2` must match the first argument, skipping strings and unrelated `$ddt` methods):
 //      -> capture group 2 (`catchErrVar`)
-//   3. ER catch call (anchored on `globalThis.$dc`, ES2020 `?.<id>?.(` or ES2015 `&&$dc.<id>&&$dc.<id>(`):
+//   3. ER catch call (anchored on `globalThis.$dc1`, ES2020 `?.<id>?.(` or ES2015 `&&$dc1.<id>&&$dc1.<id>(`):
 //      -> capture group 3 (`catchId`)
 const ENTRY_MARKER_PATTERN =
     `(?<![\\w$.])globalThis\\s*(?:(?:\\?\\.|\\.)\\s*${PROBES_GLOBAL_PATTERN}\\s*(?:\\?\\.|\\.)|` +
@@ -66,10 +66,10 @@ const BUILD_METADATA_DEBUG_ID_RX =
 /**
  * Find the instrumented functions in a chunk's code, without parsing it.
  *
- * Every instrumented function contains one `globalThis.$dd?.<id>` (or ES2015
- * `globalThis.$dd&&$dd.<id>`) lookup at the start of its body and one call at its end, in the
- * injected `catch`: `p?.$ddt(e` (or `p.$ddt(e`), or `globalThis.$dc?.<id>?.(` (or ES2015
- * `globalThis.$dc&&$dc.<id>&&$dc.<id>(`) when built with Exception Replay. Minifiers keep both.
+ * Every instrumented function contains one `globalThis.$dd1?.<id>` (or ES2015
+ * `globalThis.$dd1&&$dd1.<id>`) lookup at the start of its body and one call at its end, in the
+ * injected `catch`: `p?.$ddt(e` (or `p.$ddt(e`), or `globalThis.$dc1?.<id>?.(` (or ES2015
+ * `globalThis.$dc1&&$dc1.<id>&&$dc1.<id>(`) when built with Exception Replay. Minifiers keep both.
  * Pairing them like brackets gives each function's extent, and the nesting gives its enclosing
  * function.
  */
@@ -95,7 +95,7 @@ export const scanChunk = (code: string): ChunkScan => {
         const catchId = match[3];
         if (catchId !== undefined) {
             // Only the catch hook of the innermost open function closes it, which also skips
-            // `$dc.<id>(` in strings.
+            // `$dc1.<id>(` in strings.
             const innermostFunction = openFunctions.at(-1);
             if (
                 innermostFunction === undefined ||

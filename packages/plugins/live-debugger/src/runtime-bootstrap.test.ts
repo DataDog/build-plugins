@@ -2,13 +2,24 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+import {
+    LIVE_DEBUGGER_ABI,
+    LIVE_DEBUGGER_CATCH_GLOBAL,
+    LIVE_DEBUGGER_PROBES_GLOBAL,
+} from '@dd/core/constants';
 import { getChunkDebugId } from '@dd/core/helpers/debugId';
 import type { ChunkInfo } from '@dd/core/types';
 import vm from 'vm';
 
-import { getRuntimeBootstrap } from './runtime-bootstrap';
+import { getRuntimeBootstrap, LIVE_DEBUGGER_ABI_BIT } from './runtime-bootstrap';
 
 const BUILD_METADATA_GLOBAL = '__DD_LIVE_DEBUGGER_BUILD__';
+
+// The vm returns objects from another realm, so normalize via JSON.
+const readBuildMetadata = (globalScope: vm.Context): unknown => {
+    const serialized = JSON.stringify(globalScope[BUILD_METADATA_GLOBAL]);
+    return JSON.parse(serialized);
+};
 
 const getChunk = (sourceOrHash: string): ChunkInfo => ({
     sourceOrHash,
@@ -16,14 +27,27 @@ const getChunk = (sourceOrHash: string): ChunkInfo => ({
     isEntry: false,
 });
 
+// Execute a bootstrap snippet in strict mode (matching ESM chunks) inside the given context.
+const runStrict = (code: string, globalScope: vm.Context): void => {
+    vm.runInContext(`'use strict';\n${code}`, globalScope);
+};
+
 // Run the given chunk bootstraps, in order, in the same fresh global scope and return it.
 const runInFreshGlobal = (...codes: string[]): vm.Context => {
     const globalScope = vm.createContext({});
     for (const code of codes) {
-        vm.runInContext(code, globalScope);
+        runStrict(code, globalScope);
     }
     return globalScope;
 };
+
+describe('Live Debugger ABI constants', () => {
+    test('should expose versioned ABI 1 globals', () => {
+        expect(LIVE_DEBUGGER_ABI).toBe(1);
+        expect(LIVE_DEBUGGER_PROBES_GLOBAL).toBe('$dd1');
+        expect(LIVE_DEBUGGER_CATCH_GLOBAL).toBe('$dc1');
+    });
+});
 
 describe('getRuntimeBootstrap', () => {
     const chunk = getChunk('console.log("chunk");');
@@ -31,40 +55,40 @@ describe('getRuntimeBootstrap', () => {
 
     const cases = [
         {
-            description: 'expose the chunk debug ID',
+            description: 'expose the chunk debug ID and ABI bitmask',
             options: { service: undefined, debugId: true },
             chunk,
-            expected: { debugId: chunkDebugId },
+            expected: { debugId: chunkDebugId, abis: LIVE_DEBUGGER_ABI_BIT },
         },
         {
-            description: 'expose the service and the chunk debug ID',
+            description: 'expose the service, chunk debug ID, and ABI bitmask',
             options: { service: 'checkout', debugId: true },
             chunk,
-            expected: { service: 'checkout', debugId: chunkDebugId },
+            expected: { service: 'checkout', debugId: chunkDebugId, abis: LIVE_DEBUGGER_ABI_BIT },
         },
         {
-            description: 'expose the service only when debug IDs are disabled',
+            description: 'expose the service and ABI bitmask when debug IDs are disabled',
             options: { service: 'checkout', debugId: false },
             chunk,
-            expected: { service: 'checkout' },
+            expected: { service: 'checkout', abis: LIVE_DEBUGGER_ABI_BIT },
         },
         {
-            description: 'expose empty build metadata without a service or debug IDs',
+            description: 'expose the ABI bitmask without a service or debug IDs',
             options: { service: undefined, debugId: false },
             chunk,
-            expected: {},
+            expected: { abis: LIVE_DEBUGGER_ABI_BIT },
         },
         {
             description: 'not expose a debug ID without chunk information',
             options: { service: 'checkout', debugId: true },
             chunk: undefined,
-            expected: { service: 'checkout' },
+            expected: { service: 'checkout', abis: LIVE_DEBUGGER_ABI_BIT },
         },
         {
             description: 'safely serialize the service',
             options: { service: `checkout"'\\</script>\u2028`, debugId: false },
             chunk,
-            expected: { service: `checkout"'\\</script>\u2028` },
+            expected: { service: `checkout"'\\</script>\u2028`, abis: LIVE_DEBUGGER_ABI_BIT },
         },
     ];
 
@@ -72,12 +96,16 @@ describe('getRuntimeBootstrap', () => {
         const code = getRuntimeBootstrap(options)(inputChunk);
         const globalScope = runInFreshGlobal(code);
 
-        // Pre-define `$dd` as an own `undefined` property so engines cache global lookups.
-        expect('$dd' in globalScope).toBe(true);
-        expect(typeof globalScope.$dd).toBe('undefined');
-        // The vm returns objects from another realm, so compare their JSON shape.
-        const serializedBuildMetadata = JSON.stringify(globalScope[BUILD_METADATA_GLOBAL]);
-        const buildMetadata = JSON.parse(serializedBuildMetadata);
+        // Pre-define `$dd1` as an own `undefined` property so engines cache global lookups,
+        // and leave `$dc1` un-predeclared.
+        expect(LIVE_DEBUGGER_PROBES_GLOBAL in globalScope).toBe(true);
+        expect(typeof globalScope[LIVE_DEBUGGER_PROBES_GLOBAL]).toBe('undefined');
+        expect(LIVE_DEBUGGER_CATCH_GLOBAL in globalScope).toBe(false);
+        // No local variables should leak to globalThis when evaluated outside an IIFE.
+        const globalKeys = Object.keys(globalScope).sort();
+        const expectedKeys = [BUILD_METADATA_GLOBAL, LIVE_DEBUGGER_PROBES_GLOBAL].sort();
+        expect(globalKeys).toEqual(expectedKeys);
+        const buildMetadata = readBuildMetadata(globalScope);
         expect(buildMetadata).toEqual(expected);
     });
 
@@ -91,9 +119,9 @@ describe('getRuntimeBootstrap', () => {
         expect(bootstrap).toHaveLength(1);
     });
 
-    test('should keep the build metadata of the first chunk to execute', () => {
+    test('should keep the build metadata of the first chunk to execute and preserve abis across subsequent chunks', () => {
         const bootstrap = getRuntimeBootstrap({
-            service: undefined,
+            service: 'checkout',
             debugId: true,
         });
         const firstChunk = getChunk('first chunk');
@@ -104,18 +132,87 @@ describe('getRuntimeBootstrap', () => {
         const globalScope = runInFreshGlobal(firstChunkCode, secondChunkCode);
         const firstChunkDebugId = getChunkDebugId(firstChunk);
 
-        expect(globalScope[BUILD_METADATA_GLOBAL].debugId).toBe(firstChunkDebugId);
+        const buildMetadata = readBuildMetadata(globalScope);
+        expect(buildMetadata).toEqual({
+            service: 'checkout',
+            debugId: firstChunkDebugId,
+            abis: LIVE_DEBUGGER_ABI_BIT,
+        });
     });
 
-    test('should not overwrite an active $dd registry defined before the chunk runs', () => {
+    test('should accumulate bits in abis on mixed-ABI pages', () => {
+        const bootstrap = getRuntimeBootstrap({
+            service: 'checkout',
+            debugId: true,
+        });
+        const abi2Bit = 2 ** 1;
+        const expectedMixedAbis = LIVE_DEBUGGER_ABI_BIT + abi2Bit;
+        const code = bootstrap(chunk);
+
+        // ABI 2 chunk ran first, then this ABI 1 chunk runs and ORs its bit in.
+        const globalScope = vm.createContext({
+            [BUILD_METADATA_GLOBAL]: { service: 'other', debugId: 'abi2-debug-id', abis: abi2Bit },
+        });
+        runStrict(code, globalScope);
+        const buildMetadata = readBuildMetadata(globalScope);
+        expect(buildMetadata).toEqual({
+            service: 'other',
+            debugId: 'abi2-debug-id',
+            abis: expectedMixedAbis,
+        });
+    });
+
+    test('should set abis on a pre-existing __DD_LIVE_DEBUGGER_BUILD__ without abis', () => {
+        const bootstrap = getRuntimeBootstrap({
+            service: 'new-service',
+            debugId: true,
+        });
+        const code = bootstrap(chunk);
+        const globalScope = vm.createContext({
+            [BUILD_METADATA_GLOBAL]: { service: 'legacy-service', debugId: 'legacy-debug-id' },
+        });
+        runStrict(code, globalScope);
+
+        const buildMetadata = readBuildMetadata(globalScope);
+        expect(buildMetadata).toEqual({
+            service: 'legacy-service',
+            debugId: 'legacy-debug-id',
+            abis: LIVE_DEBUGGER_ABI_BIT,
+        });
+    });
+
+    test.each([null, 'invalid', 42])(
+        'should recover when __DD_LIVE_DEBUGGER_BUILD__ was set to %p',
+        (invalidValue) => {
+            const bootstrap = getRuntimeBootstrap({
+                service: 'checkout',
+                debugId: true,
+            });
+            const code = bootstrap(chunk);
+            const globalScope = vm.createContext({
+                [BUILD_METADATA_GLOBAL]: invalidValue,
+            });
+            runStrict(code, globalScope);
+
+            const buildMetadata = readBuildMetadata(globalScope);
+            expect(buildMetadata).toEqual({
+                service: 'checkout',
+                debugId: chunkDebugId,
+                abis: LIVE_DEBUGGER_ABI_BIT,
+            });
+        },
+    );
+
+    test('should not overwrite an active $dd1 registry defined before the chunk runs', () => {
         const bootstrap = getRuntimeBootstrap({
             service: undefined,
             debugId: false,
         });
+        const code = bootstrap(chunk);
         const registry = { AaBbCcDdEeF1: () => undefined };
-        const globalScope = vm.createContext({ $dd: registry });
-        vm.runInContext(bootstrap(chunk), globalScope);
+        const globalScope = vm.createContext({ [LIVE_DEBUGGER_PROBES_GLOBAL]: registry });
+        runStrict(code, globalScope);
 
-        expect(globalScope.$dd).toBe(registry);
+        expect(globalScope[LIVE_DEBUGGER_PROBES_GLOBAL]).toBe(registry);
     });
 });

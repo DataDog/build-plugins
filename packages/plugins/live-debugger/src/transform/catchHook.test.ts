@@ -35,16 +35,16 @@ interface RunResult {
     catchCalls: CatchCall[];
     throwCalls: unknown[];
     output: Record<string, unknown>;
-    // The callable invocation handle `$dd.<id>` returns.
+    // The callable invocation handle `$dd1.<id>` returns.
     handle: TestHandle;
 }
 
 /**
  * Transform `code` and execute it with stubbed Browser Debugger SDK hooks.
  *
- * `hasProbe` controls whether `$dd.<id>` is defined for every function, and
- * `defineProbesHook: false` leaves `$dd` undefined (0 active probes or SDK absent).
- * `defineCatchHook: false` leaves `$dc` undefined, as before the SDK initializes or with an
+ * `hasProbe` controls whether `$dd1.<id>` is defined for every function, and
+ * `defineProbesHook: false` leaves `$dd1` undefined (0 active probes or SDK absent).
+ * `defineCatchHook: false` leaves `$dc1` undefined, as before the SDK initializes or with an
  * SDK that predates Exception Replay. `script` runs after the transformed code and writes what the
  * test needs onto `out`.
  */
@@ -83,17 +83,17 @@ const runInstrumented = (
         out: output,
     };
     if (defineProbesHook && hasProbe) {
-        sandbox.$dd = new global.Proxy(
+        sandbox.$dd1 = new global.Proxy(
             {},
             {
                 get: (_, prop) => (typeof prop === 'string' ? () => handle : undefined),
             },
         );
     } else if (defineProbesHook) {
-        sandbox.$dd = {};
+        sandbox.$dd1 = {};
     }
     if (defineCatchHook) {
-        sandbox.$dc = new global.Proxy(
+        sandbox.$dc1 = new global.Proxy(
             {},
             {
                 get: (_, prop) => {
@@ -174,7 +174,7 @@ describe('Exception Replay catch hook', () => {
         expect(throwCalls).toHaveLength(0);
     });
 
-    it('should pass no handle when the SDK does not define $dd', () => {
+    it('should pass no handle when the SDK does not define $dd1', () => {
         const { catchCalls } = runInstrumented(
             'function f() { throw new Error("boom"); }',
             'try { f(); } catch {}',
@@ -251,7 +251,7 @@ describe('Exception Replay catch hook', () => {
         expect(throwCalls).toEqual([output.error]);
     });
 
-    it('should preserve the original error when a non-SDK truthy globalThis.$dc object is present', () => {
+    it('should preserve the original error when a non-SDK truthy globalThis.$dc1 object is present', () => {
         for (const supportsOptionalChaining of [true, false]) {
             const { code } = transformCode({
                 ...BASE_OPTIONS,
@@ -259,7 +259,7 @@ describe('Exception Replay catch hook', () => {
                 supportsOptionalChaining,
             });
             const output: Record<string, unknown> = {};
-            const sandbox: Record<string, unknown> = { out: output, $dc: {} };
+            const sandbox: Record<string, unknown> = { out: output, $dc1: {} };
             sandbox.globalThis = sandbox;
             runInNewContext(
                 `${code}\ntry { f(42); } catch (error) { out.error = error; }`,
@@ -270,9 +270,9 @@ describe('Exception Replay catch hook', () => {
         }
     });
 
-    it('should work with ES2015 fallback even when $dc is shadowed locally', () => {
+    it('should work with ES2015 fallback even when $dc1 is shadowed locally', () => {
         const { catchCalls, output } = runInstrumented(
-            'function f(a) { const $dc = 123; throw new Error("boom " + a + $dc); }',
+            'function f(a) { const $dc1 = 123; throw new Error("boom " + a + $dc1); }',
             'try { f(1); } catch (error) { out.error = error; }',
             { supportsOptionalChaining: false },
         );

@@ -14,7 +14,7 @@ import { transformCode } from './index';
 import type { TransformOptions, TransformResult } from './index';
 
 // The probe lookup that starts the body of the function with this readable ID.
-const probeLookup = (readableId: string) => `globalThis.$dd?.${hashFunctionId(readableId)}`;
+const probeLookup = (readableId: string) => `globalThis.$dd1?.${hashFunctionId(readableId)}`;
 
 const BASE_OPTIONS: Omit<TransformOptions, 'code'> = {
     filePath: '/src/utils.ts',
@@ -63,7 +63,7 @@ describe('transformCode', () => {
 
             expect(result.instrumentedCount).toBe(1);
             expect(result.totalFunctions).toBe(1);
-            expect(result.code).toContain('globalThis.$dd?.');
+            expect(result.code).toContain('globalThis.$dd1?.');
         });
 
         it('should pass pre-filter for class with no instrumentable methods', () => {
@@ -342,15 +342,15 @@ describe('transformCode', () => {
     });
 
     describe('receiver', () => {
-        // Entry `$dd?.<id>?.(args?, self?)` and catch `$dc?.<id>?.($dd_e, $dd_pN, args?, self?)`
+        // Entry `$dd1?.<id>?.(args?, self?)` and catch `$dc1?.<id>?.($dd_e, $dd_pN, args?, self?)`
         // pass the receiver as their final argument, or omit it when top-level ESM `this` is
         // known to be `undefined`.
         const HOOK_CALL_PATTERN =
-            /globalThis\.\$(?:dd|dc)\?\.[A-Za-z][A-Za-z0-9_]{11}(?:\?\.)?\(([^)]*)\)/g;
+            /globalThis\.\$(?:dd|dc)1\?\.[A-Za-z][A-Za-z0-9_]{11}(?:\?\.)?\(([^)]*)\)/g;
         const getReceivers = (code: string) => {
             const matches = code.matchAll(HOOK_CALL_PATTERN);
             return Array.from(matches, (match) => {
-                const isCatch = match[0].startsWith('globalThis.$dc');
+                const isCatch = match[0].startsWith('globalThis.$dc1');
                 const args: string[] = [];
                 if (match[1]) {
                     let depth = 0;
@@ -725,7 +725,7 @@ describe('transformCode', () => {
                 });
 
                 const syntaxError = validateSyntax(result.code, '/src/component.tsx');
-                const probeMatches = result.code.match(/globalThis\.\$dd\?\./g);
+                const probeMatches = result.code.match(/globalThis\.\$dd1\?\./g);
                 expect(syntaxError).toBeNull();
                 expect(result.instrumentedCount).toBe(expectedInstrumentedCount);
                 expect(result.totalFunctions).toBe(expectedTotalFunctions);
@@ -879,7 +879,7 @@ describe('transformCode', () => {
                 expect(validateSyntax(result.code, '/src/utils.ts')).toBeNull();
                 expect(result.instrumentedCount).toBe(expectedInstrumentedCount);
                 expect(result.totalFunctions).toBe(expectedTotalFunctions);
-                expect(result.code).toContain('globalThis.$dd?.');
+                expect(result.code).toContain('globalThis.$dd1?.');
                 expect(result.code).toContain('catch($dd_e)');
             },
         );
@@ -978,7 +978,7 @@ describe('transformCode', () => {
 
             expect(result.instrumentedCount).toBeGreaterThanOrEqual(1);
             expect(parseError(result.code, LEGACY_PLUGINS)).toBeNull();
-            expect(result.code).toContain('globalThis.$dd?.');
+            expect(result.code).toContain('globalThis.$dd1?.');
             expect(result.code).toContain('catch($dd_e)');
         });
 
@@ -991,7 +991,7 @@ describe('transformCode', () => {
 
             expect(result.instrumentedCount).toBeGreaterThanOrEqual(1);
             expect(parseError(result.code, MODERN_PLUGINS)).toBeNull();
-            expect(result.code).toContain('globalThis.$dd?.');
+            expect(result.code).toContain('globalThis.$dd1?.');
             expect(result.code).toContain('catch($dd_e)');
         });
 
@@ -1026,7 +1026,7 @@ describe('transformCode', () => {
             expect(result.skippedUnsupportedCount).toBe(1);
         });
 
-        // The probe guard reads `globalThis.$dd`, which these bindings would shadow.
+        // The probe guard reads `globalThis.$dd1`, which these bindings would shadow.
         const globalThisBindingCases = [
             {
                 description: 'a globalThis parameter',
@@ -1100,7 +1100,7 @@ describe('transformCode', () => {
     describe('missing runtime', () => {
         const code = 'function add(a, b) { return a + b; }\nresult = add(1, 2);';
 
-        it('should run where $dd is not defined', () => {
+        it('should run where $dd1 is not defined', () => {
             const result = transformCode({ ...BASE_OPTIONS, code });
             // A fresh global scope without the chunk bootstrap, like an iframe or a worker.
             const context: { result?: number } = {};
@@ -1110,12 +1110,12 @@ describe('transformCode', () => {
             expect(context.result).toBe(3);
         });
 
-        it('should call $dd.<id> when it is defined', () => {
+        it('should call $dd1.<id> when it is defined', () => {
             const result = transformCode({ ...BASE_OPTIONS, code });
             const functionIds: string[] = [];
             const context = {
                 result: undefined,
-                $dd: new global.Proxy(
+                $dd1: new global.Proxy(
                     {},
                     {
                         get: (_, prop) => {
@@ -1131,6 +1131,55 @@ describe('transformCode', () => {
             runInNewContext(result.code, context);
             expect(context.result).toBe(3);
             expect(functionIds).toEqual([hashFunctionId('src/utils.ts;add')]);
+        });
+
+        it('should remain dormant and never access mismatched ABI globals', () => {
+            const snippet =
+                'function add(a, b) { return a + b; }\n' +
+                'function fail() { throw new Error("boom"); }\n' +
+                'result = add(1, 2);\n' +
+                'try { fail(); } catch (err) { caught = err.message; }';
+            const forbiddenProxy = (name: string) =>
+                new global.Proxy(
+                    {},
+                    {
+                        get: (_, prop) => {
+                            const propName = String(prop);
+                            throw new Error(
+                                `Unexpected access to mismatched global ${name}.${propName}`,
+                            );
+                        },
+                    },
+                );
+
+            for (const supportsOptionalChaining of [true, false]) {
+                for (const exceptionReplay of [false, true]) {
+                    const result = transformCode({
+                        ...BASE_OPTIONS,
+                        code: snippet,
+                        supportsOptionalChaining,
+                        exceptionReplay,
+                    });
+                    const context: {
+                        result?: number;
+                        caught?: string;
+                        $dd: unknown;
+                        $dc: unknown;
+                        $dd2: unknown;
+                        $dc2: unknown;
+                    } = {
+                        $dd: forbiddenProxy('$dd'),
+                        $dc: forbiddenProxy('$dc'),
+                        $dd2: forbiddenProxy('$dd2'),
+                        $dc2: forbiddenProxy('$dc2'),
+                    };
+
+                    expect(result.instrumentedCount).toBe(2);
+                    runInNewContext(result.code, context);
+                    expect(context.result).toBe(3);
+                    expect(context.caught).toBe('boom');
+                }
+            }
         });
 
         it('should not add any string literals', () => {
@@ -1386,11 +1435,11 @@ describe('transformCode', () => {
 
             expect(result.map).toBeDefined();
             const lines = result.code.split('\n');
-            const entryLineIndex = lines.findIndex((line) => line.includes('globalThis.$dd?.'));
+            const entryLineIndex = lines.findIndex((line) => line.includes('globalThis.$dd1?.'));
             expect(entryLineIndex).toBeGreaterThan(-1);
 
             const traceMap = new TraceMap(JSON.parse(result.map!.toString()));
-            const entryColumn = lines[entryLineIndex].indexOf('globalThis.$dd?.');
+            const entryColumn = lines[entryLineIndex].indexOf('globalThis.$dd1?.');
             const original = originalPositionFor(traceMap, {
                 line: entryLineIndex + 1,
                 column: entryColumn,
@@ -1789,7 +1838,7 @@ describe('transformCode', () => {
                 exportedOnlyDepth: 0,
             });
             expect(noExports.instrumentedCount).toBe(0);
-            expect(noExports.code).not.toContain('globalThis.$dd');
+            expect(noExports.code).not.toContain('globalThis.$dd1');
 
             const nonFnExports = transformCode({
                 ...BASE_OPTIONS,
@@ -1802,7 +1851,7 @@ describe('transformCode', () => {
                 exportedOnlyDepth: 2,
             });
             expect(nonFnExports.instrumentedCount).toBe(0);
-            expect(nonFnExports.code).not.toContain('globalThis.$dd');
+            expect(nonFnExports.code).not.toContain('globalThis.$dd1');
         });
 
         it('should unwrap HOF-wrapped exports (memo, forwardRef, debounce, curried HOFs)', () => {
@@ -2787,7 +2836,7 @@ describe('transformCode', () => {
 
             expect(result.instrumentedCount).toBe(0);
             expect(result.skippedByCommentCount).toBe(1);
-            expect(result.code).not.toContain('globalThis.$dd');
+            expect(result.code).not.toContain('globalThis.$dd1');
         });
 
         it('should skip an exported const arrow function with a comment above', () => {
@@ -2916,7 +2965,7 @@ describe('transformCode', () => {
     });
 
     describe('function IDs', () => {
-        const PROBE_ID_RX = /globalThis\.\$dd\?\.([A-Za-z][A-Za-z0-9_]{11})/g;
+        const PROBE_ID_RX = /globalThis\.\$dd1\?\.([A-Za-z][A-Za-z0-9_]{11})/g;
         // The readable IDs of the functions that the code's probe calls pass the hash of.
         const getProbeIds = (result: TransformResult) => {
             const matches = result.code.matchAll(PROBE_ID_RX);
@@ -3117,7 +3166,7 @@ describe('transformCode', () => {
             const id = hashFunctionId('src/utils.ts;add');
 
             expect(result.code).toBe(
-                `function add(a, b) {let $dd_p0=globalThis.$dd&&$dd.${id},$dd_rv0;if($dd_p0)$dd_p0=$dd_p0({a,b},this);try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw $dd_p0&&$dd_p0.$ddt($dd_e),$dd_e}}`,
+                `function add(a, b) {let $dd_p0=globalThis.$dd1&&$dd1.${id},$dd_rv0;if($dd_p0)$dd_p0=$dd_p0({a,b},this);try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw $dd_p0&&$dd_p0.$ddt($dd_e),$dd_e}}`,
             );
         });
 
@@ -3130,7 +3179,7 @@ describe('transformCode', () => {
             const id = hashFunctionId('src/utils.ts;add');
 
             expect(result.code).toBe(
-                `function add(a, b) {let $dd_p0=${probeLookup('src/utils.ts;add')}?.({a,b},this),$dd_rv0;try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw globalThis.$dc?.${id}?.($dd_e,$dd_p0,{a,b},this),$dd_e}}`,
+                `function add(a, b) {let $dd_p0=${probeLookup('src/utils.ts;add')}?.({a,b},this),$dd_rv0;try{ return ($dd_rv0=a + b,$dd_p0?$dd_p0($dd_rv0):$dd_rv0); }catch($dd_e){throw globalThis.$dc1?.${id}?.($dd_e,$dd_p0,{a,b},this),$dd_e}}`,
             );
         });
 
@@ -3142,7 +3191,7 @@ describe('transformCode', () => {
             });
 
             expect(result.code).toContain(
-                `catch($dd_e){throw globalThis.$dc?.${hashFunctionId('src/utils.ts;getTime')}?.($dd_e,$dd_p0,0,this),$dd_e}`,
+                `catch($dd_e){throw globalThis.$dc1?.${hashFunctionId('src/utils.ts;getTime')}?.($dd_e,$dd_p0,0,this),$dd_e}`,
             );
         });
 

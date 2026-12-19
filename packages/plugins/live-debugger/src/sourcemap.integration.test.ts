@@ -17,7 +17,7 @@ import { createServer } from 'vite';
 import type { UserConfig } from 'vite';
 
 // Where a probe lookup's function ID starts.
-const PROBE_CALL_START = 'globalThis.$dd?.';
+const PROBE_CALL_START = 'globalThis.$dd1?.';
 const ENTRY_CALL_MARKER = '?.({isLoadingCritical}';
 
 // Tiny rspack/webpack loader that publishes an identity source map for the

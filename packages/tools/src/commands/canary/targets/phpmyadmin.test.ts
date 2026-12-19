@@ -22,7 +22,7 @@ const MAIN_CONTENT = "import $ from 'jquery';\n\nconst onLoad = function (): voi
 const getInstrumentedFunction = (functionId: string): string => {
     return [
         'function f() {',
-        `  let $dd_p0 = globalThis.$dd?.${functionId}?.(0, this);`,
+        `  let $dd_p0 = globalThis.$dd1?.${functionId}?.(0, this);`,
         '  try { return 1; } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }',
         '}',
     ].join('\n');

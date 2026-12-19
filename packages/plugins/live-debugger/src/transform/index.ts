@@ -769,7 +769,7 @@ function injectInstrumentation(
         return formatReturnArguments(returnValue, frame, exitReceiver);
     };
 
-    // `globalThis.$dd` is `undefined` when no probes are active (short-circuiting on entry without
+    // `globalThis.$dd1` is `undefined` when no probes are active (short-circuiting on entry without
     // allocating) and maps `<functionId> -> entryFn(args?, self?)` otherwise. `entryFn` returns a
     // callable per-invocation handle `p(value?, frame?, self?)` with a `p.$ddt(...)` throw method,
     // or `undefined` when no probe accepted the invocation.
@@ -788,10 +788,10 @@ function injectInstrumentation(
         probeDecl = `let ${probeVarName}=globalThis.${LIVE_DEBUGGER_PROBES_GLOBAL}&&${probesRef}.${functionId}${rvDecl};if(${probeVarName})${probeVarName}=${probeVarName}(${entryCallArgs});`;
     }
 
-    // Exception Replay calls `globalThis.$dc?.<id>?.(error, handle, fullArgs?, self?)` for every
+    // Exception Replay calls `globalThis.$dc1?.<id>?.(error, handle, fullArgs?, self?)` for every
     // exception leaving the function (whether or not a probe was active at entry, including async
     // functions entered before `DD_DEBUGGER.init()`). Guarding the call itself ensures a third-party
-    // `$dc` global without `<id>` never replaces the app's real exception with a TypeError. Without
+    // `$dc1` global without `<id>` never replaces the app's real exception with a TypeError. Without
     // Exception Replay, `p.$ddt` reports the exception to any active probe on this invocation.
     let throwExpr: string;
     if (exceptionReplay) {
