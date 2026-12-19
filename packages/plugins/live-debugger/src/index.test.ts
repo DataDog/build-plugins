@@ -7,7 +7,7 @@ import { InjectPosition } from '@dd/core/types';
 import { getContextMock, getGetPluginsArg, getMockLogger } from '@dd/tests/_jest/helpers/mocks';
 import type { UnpluginBuildContext, UnpluginContext } from 'unplugin';
 
-import { DEFAULT_FILE_EXTENSIONS, PLUGIN_NAME } from './constants';
+import { DEFAULT_FILE_EXTENSIONS, PLUGIN_NAME, UNINSTRUMENTED_FUNCTIONS_KEY } from './constants';
 import { getLiveDebuggerPlugin, getPlugins, helpers } from './index';
 import { getRuntimeBootstrap } from './runtime-bootstrap';
 import type { LiveDebuggerOptions, LiveDebuggerOptionsWithDefaults } from './types';
@@ -27,6 +27,7 @@ const makeOptions = (
     functionTypes: undefined,
     namedOnly: false,
     minFunctionSize: 0,
+    exportedOnlyDepth: undefined,
     decorators: 'legacy',
     exceptionReplay: false,
     ...overrides,
@@ -169,6 +170,85 @@ describe('getLiveDebuggerPlugin', () => {
                 const result2 = handler('function g() { return 2; }', '/src/b.ts');
                 expect(result2).toBeNull();
             });
+        });
+    });
+
+    describe('exportedOnly', () => {
+        it('should skip files without export syntax before parsing', () => {
+            const contextWithLogger = getContextMock({
+                buildRoot: '/',
+                getLogger: jest.fn(() => mockLog),
+            });
+            const makeTransform = (exportedOnlyDepth: number | undefined) => {
+                const { handler } = getTransformHook(
+                    getLiveDebuggerPlugin(makeOptions({ exportedOnlyDepth }), contextWithLogger),
+                );
+                return (code: string, id: string) => handler.call(mockBuildContext, code, id);
+            };
+
+            // Without exportedOnly, unparseable JS attempts parsing and logs an error.
+            expect(makeTransform(undefined)('function broken( {', '/src/internal.ts')).toBeNull();
+            expect(mockLog.error).toHaveBeenCalledTimes(1);
+
+            mockLog.error.mockClear();
+
+            // With exportedOnly enabled, the HAS_EXPORT_SYNTAX fast-path skips parsing altogether.
+            expect(makeTransform(0)('function broken( {', '/src/internal.ts')).toBeNull();
+            expect(mockLog.error).not.toHaveBeenCalled();
+        });
+
+        it('should pass exportedOnlyDepth through to the transform handler', () => {
+            const code = [
+                'function helper(x) { return x + 1; }',
+                'export function entry(x) { return helper(x); }',
+            ].join('\n');
+
+            const depth0 = getHandler(makeOptions({ exportedOnlyDepth: 0 }))(code, '/src/api.ts');
+            const depth1 = getHandler(makeOptions({ exportedOnlyDepth: 1 }))(code, '/src/api.ts');
+
+            expect(depth0?.code.match(/globalThis\.\$dd\?\./g)).toHaveLength(1);
+            expect(depth1?.code.match(/globalThis\.\$dd\?\./g)).toHaveLength(2);
+        });
+
+        it('should still collect uninstrumented symbols for files without exports when symbol collection is enabled', () => {
+            const buildInfo: Record<string, unknown> = {};
+            const webpackBuildContext: UnpluginBuildContext & UnpluginContext = {
+                ...mockBuildContext,
+                getNativeBuildContext: () =>
+                    ({
+                        framework: 'webpack',
+                        loaderContext: { _module: { buildInfo } },
+                    }) as unknown as ReturnType<
+                        NonNullable<UnpluginBuildContext['getNativeBuildContext']>
+                    >,
+            };
+            const uploadContext = getContextMock({
+                buildRoot: '/',
+                auth: { apiKey: 'test-key', site: 'datadoghq.com' },
+            });
+            const plugin = getLiveDebuggerPlugin(
+                makeOptions({
+                    exportedOnlyDepth: 0,
+                    service: 'shop',
+                    version: '1.0.0',
+                    enableGit: true,
+                }),
+                uploadContext,
+            );
+            const { handler } = getTransformHook(plugin);
+
+            const result = handler.call(
+                webpackBuildContext,
+                'function internalOnly() { return 1; }',
+                '/src/internal.ts',
+            );
+
+            expect(result).toBeNull();
+            expect(buildInfo[UNINSTRUMENTED_FUNCTIONS_KEY]).toEqual([
+                expect.objectContaining({
+                    readableId: 'src/internal.ts;internalOnly',
+                }),
+            ]);
         });
     });
 

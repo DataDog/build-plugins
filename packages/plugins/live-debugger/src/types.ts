@@ -22,6 +22,8 @@ export const VALID_DECORATOR_SYNTAXES = ['legacy', 'modern'] as const;
 
 export type DecoratorSyntax = (typeof VALID_DECORATOR_SYNTAXES)[number];
 
+export type ExportedOnlyOption = boolean | { depth?: number };
+
 export type LiveDebuggerOptions = {
     enable?: boolean;
     include?: (string | RegExp)[];
@@ -31,6 +33,7 @@ export type LiveDebuggerOptions = {
     functionTypes?: FunctionKind[];
     namedOnly?: boolean;
     minFunctionSize?: number;
+    exportedOnly?: ExportedOnlyOption;
     decorators?: DecoratorSyntax;
     exceptionReplay?: boolean;
 };
@@ -51,6 +54,9 @@ export type LiveDebuggerOptionsWithDefaults = {
     functionTypes: FunctionKind[] | undefined;
     namedOnly: boolean;
     minFunctionSize: number;
+    // Normalized from `exportedOnly`: undefined when disabled, 0 for exported functions only,
+    // or N >= 1 for exported functions plus intra-module reachable functions up to N hops deep.
+    exportedOnlyDepth: number | undefined;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
 };

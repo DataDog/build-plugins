@@ -518,5 +518,5 @@ Some functions are skipped regardless of the before/after patterns above:
 
 -   **Generators** (`function*`) and **class constructors** are always skipped — see [Skipped function types](./README.md#skipped-function-types).
 -   Functions marked with the `// @dd-no-instrumentation` comment when [`honorSkipComments`](./README.md#livedebuggerhonorskipcomments) is enabled.
--   Function kinds excluded via [`liveDebugger.functionTypes`](./README.md#livedebuggerfunctiontypes), anonymous functions when [`liveDebugger.namedOnly`](./README.md#livedebuggernamedonly) is `true`, and small functions below [`liveDebugger.minFunctionSize`](./README.md#livedebuggerminfunctionsize).
+-   Function kinds excluded via [`liveDebugger.functionTypes`](./README.md#livedebuggerfunctiontypes), anonymous functions when [`liveDebugger.namedOnly`](./README.md#livedebuggernamedonly) is `true`, small functions below [`liveDebugger.minFunctionSize`](./README.md#livedebuggerminfunctionsize), and non-exported functions beyond [`liveDebugger.exportedOnly`](./README.md#livedebuggerexportedonly).
 -   Whole files are skipped before parsing when they contain no function syntax, or when they reference unsupported virtual imports (for example `?worker`, `?sprite`, `@css-module:`, or `dynamic!` specifiers).

@@ -390,15 +390,14 @@ describe('Live Debugger canary assertions', () => {
         await outputFile(hooklessPath, 'let $dd_p0 = globalThis.$dd?.AaBbCcDdEeF1?.(0, this);');
 
         const plain = assertLiveDebuggerArtifacts([plainPath], 'named-only', WITH_SOURCE_MAPS);
+        await expect(plain).rejects.toThrow('does not contain the Live Debugger runtime marker');
         const hookless = assertLiveDebuggerArtifacts(
             [hooklessPath],
             'named-only',
             WITH_SOURCE_MAPS,
         );
-        const control = assertLiveDebuggerArtifacts([plainPath], 'control', WITH_SOURCE_MAPS);
-
-        await expect(plain).rejects.toThrow('does not contain the Live Debugger runtime marker');
         await expect(hookless).rejects.toThrow('never calls $ddt');
+        const control = assertLiveDebuggerArtifacts([plainPath], 'control', WITH_SOURCE_MAPS);
         await expect(control).resolves.toBeUndefined();
     });
 
