@@ -19,11 +19,13 @@ export const LIVE_DEBUGGER_THROW_METHOD = '$ddt';
 // identifier characters (`[A-Za-z][A-Za-z0-9_]{11}`), ~71.5 bits, used directly as a property
 // name on the probe registry and catch proxy without string literals.
 export const FUNCTION_ID_HASH_LENGTH = 12;
-// Key under which each module keeps the readable IDs of its function IDs, where the bundler caches
-// it with the module's code: webpack's and Rspack's `buildInfo`, Rollup's and Vite's `meta`.
+// Keys under which each module keeps the readable IDs and variable-name tables of its function IDs,
+// where the bundler caches them with the module's code: webpack's and Rspack's `buildInfo`,
+// Rollup's and Vite's `meta`.
 export const READABLE_FUNCTION_IDS_KEY = 'datadogLiveDebuggerReadableIds';
 // Key under which each module keeps its uninstrumented functions, cached alongside the module.
 export const UNINSTRUMENTED_FUNCTIONS_KEY = 'datadogLiveDebuggerUninstrumentedFunctions';
+export const FUNCTION_VARIABLES_KEY = 'datadogLiveDebuggerFunctionVariables';
 
 // Readable function IDs are `<repository-relative path>;<qualified function name>`.
 export const FUNCTION_ID_SEPARATOR = ';';

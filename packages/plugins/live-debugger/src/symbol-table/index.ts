@@ -10,6 +10,7 @@ import { SYMBOL_TABLE_MAX_PART_BYTES, SYMBOL_TABLE_PATH_ENV } from '../constants
 import { getRepositoryRoot } from '../paths';
 import { getFunctionIdPath, isInsideDirectory } from '../transform/functionIdPath';
 import { parseFunctionId } from '../transform/functionId';
+import type { FunctionVariables } from '../transform/scopeTracker';
 import type { LiveDebuggerOptionsWithDefaults } from '../types';
 
 import { createBuildModeTracker } from './build-mode';
@@ -40,6 +41,8 @@ type GenerateSymbolTableArgs = {
     uninstrumentedFunctions?: readonly ModuleUninstrumentedFunction[];
     // Source files already verified as emitted (for bundlers whose `output.inputs` omits them).
     trustedUninstrumentedFiles?: ReadonlySet<string>;
+    // Ordered parameter and local variable names per function ID that the build's modules kept.
+    functionVariables?: ReadonlyMap<string, FunctionVariables>;
     log: Logger;
 };
 
@@ -75,6 +78,7 @@ export const generateSymbolTable = async ({
     readableIds,
     uninstrumentedFunctions = [],
     trustedUninstrumentedFiles,
+    functionVariables,
     log,
 }: GenerateSymbolTableArgs): Promise<SymbolTable | undefined> => {
     // Outside a git repository, readable ID paths are relative to the build root instead.
@@ -168,6 +172,7 @@ export const generateSymbolTable = async ({
         chunks,
         readableIds,
         shippedUninstrumentedFunctions,
+        functionVariables,
     );
 
     if (chunksWithoutSourceMap > 0) {
@@ -298,6 +303,7 @@ export const getSymbolTablePlugin = (
         bundlerName: context.bundler.name,
         isTableNeeded: () => isTableBuild() && isTableRequested,
         isViteWorkerBuild: () => buildMode.isOneOffBuild() && buildMode.isViteWorker(),
+        getViteBuildOwner: buildMode.getViteBuildOwner,
         mayCollectSymbols,
         collectCachedModuleSymbols,
     });
@@ -352,6 +358,7 @@ export const getSymbolTablePlugin = (
         const collectedReadableIds = readableIdStore.getReadableIds();
         const collectedUninstrumented = readableIdStore.getUninstrumentedFunctions();
         const trustedUninstrumentedFiles = readableIdStore.getTrustedUninstrumentedFiles();
+        const collectedFunctionVariables = readableIdStore.getFunctionVariables();
         try {
             table = await generateSymbolTable({
                 outputs: report.outputs ?? [],
@@ -359,6 +366,7 @@ export const getSymbolTablePlugin = (
                 readableIds: collectedReadableIds,
                 uninstrumentedFunctions: collectedUninstrumented,
                 trustedUninstrumentedFiles,
+                functionVariables: collectedFunctionVariables,
                 log,
             });
             payload = table && serializeSymbolTable(table, pluginOptions.version);

@@ -22,11 +22,11 @@ const traverse = resolveCjsDefaultExport(require('@babel/traverse')) as (
     visitors: Record<string, (path: BabelPath<t.Function>) => void>,
 ) => void;
 
-function parseFunctionNode(code: string): t.Function {
+function parseFunctionNode(code: string, sourceType: 'module' | 'script' = 'module'): t.Function {
     // The cast works around the @babel/parser bundling its own copy of
     // @babel/types which is structurally identical but nominally distinct.
     const ast = parse(code, {
-        sourceType: 'module',
+        sourceType,
         plugins: ['typescript'],
     }) as unknown as t.Node;
 
@@ -109,10 +109,17 @@ describe('scopeTracker', () => {
                 code: 'function f() {}',
                 expected: [],
             },
+            {
+                description:
+                    'deduplicate sloppy-mode duplicate parameter names in declaration order',
+                code: 'function f(a, b, a) {}',
+                sourceType: 'script' as const,
+                expected: ['a', 'b'],
+            },
         ];
 
-        test.each(cases)('should $description', ({ code, expected }) => {
-            const node = parseFunctionNode(code);
+        test.each(cases)('should $description', ({ code, expected, sourceType }) => {
+            const node = parseFunctionNode(code, sourceType);
             expect(getParameterNames(node, babelTypes)).toEqual(expected);
         });
     });
@@ -158,6 +165,11 @@ describe('scopeTracker', () => {
                 description: 'return multiple declarators from a single declaration',
                 code: 'function f() { const a = 1, b = 2, c = 3; }',
                 expected: ['a', 'b', 'c'],
+            },
+            {
+                description: 'deduplicate repeated var declarations keeping declaration order',
+                code: 'function f() { var a = 1; var b = 2; var a = 3; }',
+                expected: ['a', 'b'],
             },
         ];
 
