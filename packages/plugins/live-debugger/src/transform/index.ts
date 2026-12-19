@@ -381,6 +381,7 @@ export function transformCode(options: TransformOptions): TransformResult {
             code,
             readableIds: {},
             uninstrumentedFunctions: [],
+            functionVariables: {},
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
