@@ -354,7 +354,7 @@ describe('Backend Functions - args round-trip via $.backendFunctionArgs', () => 
         expect(received).toEqual([]);
     });
 
-    test('Should lift a triggered run context from $.Variables.datadogApps', async () => {
+    const runTriggered = async ($: Record<string, unknown>) => {
         const source = generateVirtualEntryContent(
             'myHandler',
             '/src/handler.ts',
@@ -368,21 +368,51 @@ describe('Backend Functions - args round-trip via $.backendFunctionArgs', () => 
             seen = (globalThis as { $?: Record<string, unknown> }).$;
             return 'ok';
         };
-        const main = buildMainFromSource(source, handler);
-        await main({
-            Source: { incident: 'from WFA' },
-            Trigger: { incident: { id: 1 } },
-            Variables: {
-                datadogApps: {
-                    backendFunctionArgs: [{ full: true }],
-                    Source: { type: 'trigger' },
-                },
-            },
-        });
+        await buildMainFromSource(source, handler)($);
         delete (globalThis as { $?: unknown }).$;
+        return { received, seen };
+    };
+    const kelly = { id: 'u-1', orgId: 'o-1', name: 'Kelly', email: 'k@example.com' };
+    const appContext = {
+        backendFunctionArgs: [{ full: true }],
+        Source: {
+            type: 'trigger',
+            initiator: { id: 'u-1', orgId: 'o-1' },
+            runAsUser: { id: 'u-1', orgId: 'o-1' },
+        },
+    };
+
+    test("Should take a triggered run's args from $.Variables.datadogApps and keep Workflow Automation's Source", async () => {
+        const wfaSource = {
+            type: 'mcp',
+            mcp: { invocation_context: 'demo' },
+            initiator: kelly,
+            runAsUser: kelly,
+        };
+        const { received, seen } = await runTriggered({
+            Source: wfaSource,
+            Trigger: { incident: { id: 1 } },
+            Variables: { datadogApps: appContext },
+        });
 
         expect(received).toEqual([{ full: true }]);
-        expect(seen?.Source).toEqual({ type: 'trigger' });
+        expect(seen?.Source).toEqual(wfaSource);
         expect(seen?.Trigger).toEqual({ incident: { id: 1 } });
+    });
+
+    test('Should use the run-as user as the initiator of a scheduled run', async () => {
+        const empty = { id: '', orgId: '', name: '', email: '' };
+        const { seen } = await runTriggered({
+            Source: { type: 'scheduled', initiator: empty, runAsUser: kelly },
+            Variables: { datadogApps: appContext },
+        });
+
+        expect(seen?.Source).toEqual({ type: 'scheduled', initiator: kelly, runAsUser: kelly });
+    });
+
+    test("Should fall back to the app context's Source when Workflow Automation's has no run-as user", async () => {
+        const { seen } = await runTriggered({ Source: {}, Variables: { datadogApps: appContext } });
+
+        expect(seen?.Source).toEqual(appContext.Source);
     });
 });

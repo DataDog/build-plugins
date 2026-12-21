@@ -17,12 +17,18 @@ export const BACKEND_FUNCTION_ALIAS = '__ddBackendFunction';
 
 /**
  * A triggered run (a Workflow Automation trigger, through the datadog-apps-function template) gets
- * the app's context in $.Variables.datadogApps rather than at the top of $, so the function step can
- * also see the event in $.Trigger. Lifting it keeps every triggered and app call on one contract.
+ * the app's context in $.Variables.datadogApps rather than at the top of $, so the function step also
+ * sees the event in $.Trigger. Only the args are taken from it: Workflow Automation's own $.Source says
+ * what started the run (mcp, monitor, scheduled...) and already has the users the SDK needs. A
+ * scheduled run has no initiator, so it gets the run-as user, as an app call by that user would.
  */
 export const TRIGGERED_RUN_CONTEXT_SNIPPET = `\
-    if ($.Variables?.datadogApps) {
-        $ = { ...$, ...$.Variables.datadogApps };
+    const __ddApp = $.Variables?.datadogApps;
+    if (__ddApp) {
+        const __ddSource = $.Source?.runAsUser?.id
+            ? { ...$.Source, initiator: $.Source.initiator?.id ? $.Source.initiator : $.Source.runAsUser }
+            : __ddApp.Source;
+        $ = { ...$, backendFunctionArgs: __ddApp.backendFunctionArgs, Source: __ddSource };
     }`;
 
 /**
