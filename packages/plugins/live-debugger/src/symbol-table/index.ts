@@ -232,7 +232,7 @@ type UploadSettings = {
     version: string;
 };
 
-type UploadSetup = { settings: UploadSettings } | { skipReason: string };
+type UploadSetup = { settings: UploadSettings } | { skipReason: string; logLevel: 'info' | 'warn' };
 
 // What the upload needs from the configuration. Git data is only known later in the build.
 export const getUploadSetup = (
@@ -240,21 +240,38 @@ export const getUploadSetup = (
     context: GlobalContext,
 ): UploadSetup => {
     const { apiKey, site } = context.auth;
-    const { service, version, enableGit } = pluginOptions;
+    const { service, version, enableGit, uploadSymbols } = pluginOptions;
 
+    if (!uploadSymbols) {
+        return {
+            skipReason: 'symbol upload is disabled with "liveDebugger.uploadSymbols: false"',
+            logLevel: 'info',
+        };
+    }
+    if (context.env === 'test') {
+        return {
+            skipReason:
+                'running in a test environment (set BUILD_PLUGINS_ENV=production to override)',
+            logLevel: 'warn',
+        };
+    }
     if (!apiKey) {
-        return { skipReason: 'no API key is configured' };
+        return { skipReason: 'no API key is configured', logLevel: 'warn' };
     }
     if (!service) {
         return {
             skipReason: 'no service is configured. Set "metadata.service"',
+            logLevel: 'warn',
         };
     }
     if (!version) {
-        return { skipReason: 'no version is configured. Set "metadata.version"' };
+        return {
+            skipReason: 'no version is configured. Set "metadata.version"',
+            logLevel: 'warn',
+        };
     }
     if (!enableGit) {
-        return { skipReason: 'git is disabled with "enableGit: false"' };
+        return { skipReason: 'git is disabled with "enableGit: false"', logLevel: 'warn' };
     }
 
     return { settings: { apiKey, site, service, version } };
@@ -423,7 +440,9 @@ export const getSymbolTablePlugin = (
             }
 
             if ('skipReason' in uploadSetup) {
-                log.warn(`Not uploading ${LOG_PREFIX}: ${uploadSetup.skipReason}.`);
+                log[uploadSetup.logLevel](
+                    `Not uploading ${LOG_PREFIX}: ${uploadSetup.skipReason}.`,
+                );
                 if (!dumpPath) {
                     return;
                 }

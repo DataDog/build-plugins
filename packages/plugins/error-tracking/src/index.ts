@@ -34,6 +34,13 @@ export const getPlugins: GetPlugins = ({ options, context }) => {
         if (!validatedOptions.sourcemaps || sourcemapsHandled) {
             return;
         }
+        if (context.env === 'test') {
+            sourcemapsHandled = true;
+            log.warn(
+                'Skipping sourcemap upload: running in a test environment (set BUILD_PLUGINS_ENV=production to override).',
+            );
+            return;
+        }
         if (!sourcemapsHandling) {
             sourcemapsHandling = (async () => {
                 await context.artifactsReady;

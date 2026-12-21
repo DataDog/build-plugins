@@ -29,6 +29,27 @@ describe('Analytics Plugin', () => {
 
             nock.cleanAll();
         });
+
+        test('Should not submit data in Jest even when BUILD_PLUGINS_ENV is unset.', async () => {
+            const savedBuildPluginsEnv = process.env.BUILD_PLUGINS_ENV;
+            delete process.env.BUILD_PLUGINS_ENV;
+            const replyMock = jest.fn(() => ({}));
+
+            nock(`https://${INTAKE_HOST}`).post(`/${INTAKE_PATH}`).reply(200, replyMock).persist();
+
+            try {
+                await runBundlers({}, {}, [BUNDLERS[0].name]);
+            } finally {
+                nock.cleanAll();
+                if (savedBuildPluginsEnv === undefined) {
+                    delete process.env.BUILD_PLUGINS_ENV;
+                } else {
+                    process.env.BUILD_PLUGINS_ENV = savedBuildPluginsEnv;
+                }
+            }
+
+            expect(replyMock).not.toHaveBeenCalled();
+        });
     });
 
     describe('With a network error.', () => {

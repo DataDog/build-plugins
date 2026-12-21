@@ -17,6 +17,9 @@ import { getWebpackPlugin } from './webpack-plugin';
 
 export { CONFIG_KEY, PLUGIN_NAME };
 
+const TEST_ENV_SKIP_MESSAGE =
+    "Won't send metrics to Datadog: running in a test environment (set BUILD_PLUGINS_ENV=production to override).";
+
 export const helpers = {
     filters: defaultFilters,
 };
@@ -78,6 +81,11 @@ export const getPlugins: GetPlugins = ({ options, context, stores }) => {
         await context.asyncHook('metrics', metricsToSend);
         timeMetrics.end();
 
+        if (context.env === 'test') {
+            log.warn(TEST_ENV_SKIP_MESSAGE);
+            return;
+        }
+
         const timeSend = log.time('sending collected metrics to Datadog');
         await sendMetrics(
             metricsToSend,
@@ -123,6 +131,11 @@ export const getPlugins: GetPlugins = ({ options, context, stores }) => {
         const timeReport = log.time('outputing report');
         outputTexts(context, log, timingsReport);
         timeReport.end();
+
+        if (context.env === 'test') {
+            log.warn(TEST_ENV_SKIP_MESSAGE);
+            return;
+        }
 
         const timeSend = log.time('sending metrics to Datadog');
         await sendMetrics(

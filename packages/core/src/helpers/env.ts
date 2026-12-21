@@ -4,7 +4,8 @@
 
 import chalk from 'chalk';
 
-import type { Logger } from '../types';
+import { ALL_ENVS } from '../constants';
+import type { Env, Logger } from '../types';
 
 const green = chalk.bold.green;
 const yellow = chalk.bold.yellow;
@@ -52,7 +53,7 @@ export const parseBoolEnv = (value: string | undefined, defaultValue: boolean): 
     if (value === undefined) {
         return defaultValue;
     }
-    const lower = value.toLowerCase();
+    const lower = value.trim().toLowerCase();
     if (['1', 'true', 'yes', 'on'].includes(lower)) {
         return true;
     }
@@ -60,6 +61,40 @@ export const parseBoolEnv = (value: string | undefined, defaultValue: boolean): 
         return false;
     }
     return defaultValue;
+};
+
+// Detect common JavaScript test runners and test environments so plugins skip
+// automatic uploads and telemetry during unit tests unless explicitly overridden.
+export const isTestEnvironment = (): boolean => {
+    if (process.env.NODE_ENV?.trim().toLowerCase() === 'test') {
+        return true;
+    }
+    if (process.env.JEST_WORKER_ID) {
+        return true;
+    }
+    const vitest = process.env.VITEST?.trim();
+    if (vitest && parseBoolEnv(vitest, true)) {
+        return true;
+    }
+    if (process.env.NODE_TEST_CONTEXT) {
+        return true;
+    }
+    return false;
+};
+
+// Resolve the plugin execution environment.
+// An explicit BUILD_PLUGINS_ENV always takes precedence (falling back to "development"
+// for unknown values). Otherwise, test runners resolve to "test" and builds default to "production".
+export const resolveEnv = (): Env => {
+    const rawEnv = process.env.BUILD_PLUGINS_ENV;
+    if (rawEnv) {
+        const matched = ALL_ENVS.find((candidate) => candidate === rawEnv);
+        return matched ?? 'development';
+    }
+    if (isTestEnvironment()) {
+        return 'test';
+    }
+    return 'production';
 };
 
 // Returns the keys that are defined in the environment.

@@ -11,7 +11,11 @@ import { rm } from '@dd/core/helpers/fs';
 import { getUniqueId } from '@dd/core/helpers/strings';
 import type { BundlerName, Options } from '@dd/core/types';
 import { prepareWorkingDir } from '@dd/tests/_jest/helpers/env';
-import { easyProjectEntry, defaultPluginOptions } from '@dd/tests/_jest/helpers/mocks';
+import {
+    defaultPluginOptions,
+    easyProjectEntry,
+    enableUploadsInTest,
+} from '@dd/tests/_jest/helpers/mocks';
 import { BUNDLERS } from '@dd/tests/_jest/helpers/runBundlers';
 import { allBundlers } from '@dd/tools/bundlers';
 import path from 'path';
@@ -38,6 +42,7 @@ describe('Error Tracking Sourcemaps', () => {
         const pluginConfig: Options = {
             ...defaultPluginOptions,
             logLevel: 'error',
+            customPlugins: enableUploadsInTest,
             errorTracking: {
                 sourcemaps: {
                     service: 'test-service',

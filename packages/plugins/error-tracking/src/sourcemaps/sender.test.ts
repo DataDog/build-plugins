@@ -676,6 +676,24 @@ describe('Error Tracking Plugin Sourcemaps', () => {
             rmSync(tempDir);
         });
 
+        test('Should skip uploading non-duplicate sourcemaps during a dry run', async () => {
+            addFixtureFiles({
+                '/path/to/minified.min.js': 'Some JS File with some content.',
+                '/path/to/sourcemap.js.map': '{"version":3,"sources":["/path/to/minified.min.js"]}',
+            });
+
+            const sourcemap = getSourcemapMock();
+            const dryRunOptions = getSourcemapsConfiguration({ dryRun: true });
+
+            await sendSourcemaps([sourcemap], dryRunOptions, senderContextMock, mockLogger);
+
+            expect(doRequestMock).not.toHaveBeenCalled();
+            expect(mockLogFn).toHaveBeenCalledWith(
+                expect.stringContaining('Dry run: skipping upload of 1 sourcemap.'),
+                'info',
+            );
+        });
+
         test('Should not query the endpoint when duplicate checking is disabled', async () => {
             const { sourcemaps, tempDir } = addDebugIdSourcemaps(
                 'dd-build-plugins-duplicate-check-disabled',

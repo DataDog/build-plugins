@@ -40,6 +40,7 @@ To interact with Datadog directly from your builds.
     -   [Metrics](#metrics-----)
     -   [Output](#output-----)
     -   [RUM](#rum-----)
+-   [Test environments](#test-environments)
 -   [Contributing](#contributing)
 -   [License](#license)
 <!-- #toc -->
@@ -522,6 +523,12 @@ datadogWebpackPlugin({
 
 </details>
 <!-- #list-of-packages -->
+
+## Test environments
+
+When a build runs inside a detected test environment (`JEST_WORKER_ID`, `VITEST`, `NODE_TEST_CONTEXT`, `NODE_ENV=test`, or `BUILD_PLUGINS_ENV=test`), plugins automatically skip outbound uploads (source maps, Live Debugger symbols, and build metrics), git metadata collection, and Datadog internal telemetry/log forwarding, while keeping local transforms and instrumentation active.
+
+If a real build sets `NODE_ENV=test` or otherwise needs uploads enabled, set `BUILD_PLUGINS_ENV=production` to override this safeguard (or `BUILD_PLUGINS_ENV=development` to enable uploads without Datadog internal telemetry).
 
 ## Contributing
 

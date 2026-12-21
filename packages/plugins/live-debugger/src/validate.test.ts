@@ -48,6 +48,7 @@ describe('validateOptions', () => {
                     exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
+                    uploadSymbols: true,
                 } satisfies LiveDebuggerOptionsWithDefaults,
             },
             {
@@ -68,6 +69,7 @@ describe('validateOptions', () => {
                     exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
+                    uploadSymbols: true,
                 } satisfies LiveDebuggerOptionsWithDefaults,
             },
             {
@@ -88,6 +90,7 @@ describe('validateOptions', () => {
                     exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
+                    uploadSymbols: true,
                 } satisfies LiveDebuggerOptionsWithDefaults,
             },
             {
@@ -174,6 +177,14 @@ describe('validateOptions', () => {
             {
                 description: 'not collect git data when git is disabled',
                 input: { ...uploadConfig, enableGit: false } satisfies Options,
+                expected: false,
+            },
+            {
+                description: 'not collect git data when symbol upload is disabled',
+                input: {
+                    ...uploadConfig,
+                    liveDebugger: { uploadSymbols: false },
+                } satisfies Options,
                 expected: false,
             },
         ];
@@ -334,6 +345,16 @@ describe('validateOptions', () => {
                 description: 'accept exceptionReplay as false',
                 input: makeConfig({ exceptionReplay: false }),
                 expected: expect.objectContaining({ exceptionReplay: false }),
+            },
+            {
+                description: 'accept uploadSymbols as true',
+                input: makeConfig({ uploadSymbols: true }),
+                expected: expect.objectContaining({ uploadSymbols: true }),
+            },
+            {
+                description: 'accept uploadSymbols as false',
+                input: makeConfig({ uploadSymbols: false }),
+                expected: expect.objectContaining({ uploadSymbols: false }),
             },
             {
                 description: 'accept decorators as legacy',
@@ -646,6 +667,28 @@ describe('validateOptions', () => {
             );
             expect(mockError).toHaveBeenCalledWith(
                 expect.stringMatching(/exceptionReplay.*must be a boolean/),
+            );
+        });
+    });
+
+    describe('invalid uploadSymbols', () => {
+        const cases = [
+            {
+                description: 'reject uploadSymbols when not a boolean',
+                input: makeInvalidConfig({ uploadSymbols: 'false' }),
+            },
+            {
+                description: 'reject uploadSymbols when a number',
+                input: makeInvalidConfig({ uploadSymbols: 0 }),
+            },
+        ];
+
+        test.each(cases)('should $description', ({ input }) => {
+            expect(() => validateOptions(input, mockLogger)).toThrow(
+                `Invalid configuration for ${PLUGIN_NAME}.`,
+            );
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/uploadSymbols.*must be a boolean/),
             );
         });
     });

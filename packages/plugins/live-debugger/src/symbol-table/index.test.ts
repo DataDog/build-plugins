@@ -3,6 +3,7 @@
 // Copyright 2019-Present Datadog, Inc.
 
 import { existsSync, mkdir, outputFile, rm } from '@dd/core/helpers/fs';
+import type { Env } from '@dd/core/types';
 import { getTempWorkingDir } from '@dd/tests/_jest/helpers/env';
 import { getContextMock, getMockLogger, mockLogFn } from '@dd/tests/_jest/helpers/mocks';
 import path from 'path';
@@ -197,13 +198,21 @@ describe('getUploadSetup', () => {
         version: '1.0.0',
         service: 'shop',
         enableGit: true,
+        uploadSymbols: true,
     } satisfies Partial<LiveDebuggerOptionsWithDefaults>;
 
-    const cases = [
+    const cases: {
+        description: string;
+        options: Partial<LiveDebuggerOptionsWithDefaults>;
+        apiKey: string | undefined;
+        env: Env;
+        expected: unknown;
+    }[] = [
         {
-            description: 'upload with an API key, a service, a version and git',
+            description: 'upload with an API key, a service, a version and git in production',
             options,
             apiKey: 'api-key',
+            env: 'production',
             expected: {
                 settings: {
                     apiKey: 'api-key',
@@ -214,48 +223,99 @@ describe('getUploadSetup', () => {
             },
         },
         {
+            description: 'upload in development when configured',
+            options,
+            apiKey: 'api-key',
+            env: 'development',
+            expected: {
+                settings: {
+                    apiKey: 'api-key',
+                    site: 'datadoghq.com',
+                    service: 'shop',
+                    version: '1.0.0',
+                },
+            },
+        },
+        {
+            description: 'skip in a test environment even when uploadSymbols is true',
+            options,
+            apiKey: 'api-key',
+            env: 'test',
+            expected: {
+                skipReason: expect.stringContaining('test environment'),
+                logLevel: 'warn',
+            },
+        },
+        {
+            description: 'skip when uploadSymbols is false in production',
+            options: { ...options, uploadSymbols: false },
+            apiKey: 'api-key',
+            env: 'production',
+            expected: {
+                skipReason: expect.stringContaining('liveDebugger.uploadSymbols: false'),
+                logLevel: 'info',
+            },
+        },
+        {
             description: 'skip without an API key',
             options,
             apiKey: undefined,
-            expected: { skipReason: expect.stringContaining('API key') },
+            env: 'production',
+            expected: { skipReason: expect.stringContaining('API key'), logLevel: 'warn' },
         },
         {
             description: 'skip without a service',
             options: { ...options, service: undefined },
             apiKey: 'api-key',
-            expected: { skipReason: expect.stringContaining('metadata.service') },
+            env: 'production',
+            expected: {
+                skipReason: expect.stringContaining('metadata.service'),
+                logLevel: 'warn',
+            },
         },
         {
             description: 'skip without a version',
             options: { ...options, version: undefined },
             apiKey: 'api-key',
-            expected: { skipReason: expect.stringContaining('metadata.version') },
+            env: 'production',
+            expected: {
+                skipReason: expect.stringContaining('metadata.version'),
+                logLevel: 'warn',
+            },
         },
         {
             description: 'skip when git is disabled',
             options: { ...options, enableGit: false },
             apiKey: 'api-key',
-            expected: { skipReason: expect.stringContaining('enableGit') },
+            env: 'production',
+            expected: { skipReason: expect.stringContaining('enableGit'), logLevel: 'warn' },
         },
     ];
 
-    test.each(cases)('Should $description.', ({ options: pluginOptions, apiKey, expected }) => {
-        const context = getContextMock({ auth: { apiKey, site: 'datadoghq.com' } });
-        const validatedOptions: LiveDebuggerOptionsWithDefaults = {
-            debugId: false,
-            include: [],
-            exclude: [],
-            fileExtensions: 'all',
-            honorSkipComments: true,
-            functionTypes: undefined,
-            namedOnly: false,
-            minFunctionSize: 0,
-            exportedOnlyDepth: undefined,
-            decorators: 'legacy',
-            exceptionReplay: false,
-            ...pluginOptions,
-        };
+    test.each(cases)(
+        'Should $description.',
+        ({ options: pluginOptions, apiKey, env, expected }) => {
+            const context = getContextMock({ auth: { apiKey, site: 'datadoghq.com' }, env });
+            const validatedOptions: LiveDebuggerOptionsWithDefaults = {
+                service: undefined,
+                version: undefined,
+                enableGit: true,
+                debugId: false,
+                include: [],
+                exclude: [],
+                fileExtensions: 'all',
+                honorSkipComments: true,
+                functionTypes: undefined,
+                namedOnly: false,
+                minFunctionSize: 0,
+                exportedOnlyDepth: undefined,
+                decorators: 'legacy',
+                exceptionReplay: false,
+                uploadSymbols: true,
+                ...pluginOptions,
+            };
 
-        expect(getUploadSetup(validatedOptions, context)).toEqual(expected);
-    });
+            expect(getUploadSetup(validatedOptions, context)).toEqual(expected);
+        },
+    );
 });

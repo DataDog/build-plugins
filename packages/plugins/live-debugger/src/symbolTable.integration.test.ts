@@ -9,7 +9,7 @@ import { datadogWebpackPlugin } from '@datadog/webpack-plugin';
 import { mkdir, outputFile, readFile, readFileSync, rm } from '@dd/core/helpers/fs';
 import type { BuildReport, BundlerName, Options } from '@dd/core/types';
 import { getOutDir, getTempWorkingDir } from '@dd/tests/_jest/helpers/env';
-import { defaultPluginOptions } from '@dd/tests/_jest/helpers/mocks';
+import { defaultPluginOptions, enableUploadsInTest } from '@dd/tests/_jest/helpers/mocks';
 import { BUNDLERS, getBundlerConfig } from '@dd/tests/_jest/helpers/runBundlers';
 import {
     buildWithRspack,
@@ -985,6 +985,7 @@ describe('Live Debugger symbol table', () => {
                 ...PLUGIN_OVERRIDES,
                 enableGit: true,
                 metadata: { version: '1.0.0', service: 'fixture-service' },
+                customPlugins: enableUploadsInTest,
             };
 
             // Run the builds sequentially to ease the resources usage.
@@ -1075,6 +1076,91 @@ describe('Live Debugger symbol table', () => {
                 `git.repository_url:${repository.remoteUrl},git.commit.sha:${repository.commitSha}`,
             );
         });
+
+        const skipCases: {
+            description: string;
+            suffix: string;
+            clearBuildPluginsEnv: boolean;
+            overrides: Partial<Options>;
+        }[] = [
+            {
+                description: 'in an auto-detected Jest test environment',
+                suffix: 'test-env-skip',
+                clearBuildPluginsEnv: true,
+                overrides: {},
+            },
+            {
+                description: 'when liveDebugger.uploadSymbols is false',
+                suffix: 'upload-disabled',
+                clearBuildPluginsEnv: false,
+                overrides: {
+                    liveDebugger: { uploadSymbols: false },
+                    customPlugins: enableUploadsInTest,
+                },
+            },
+        ];
+
+        test.each(skipCases)(
+            'Should skip symbol upload $description while keeping instrumentation active.',
+            async ({ suffix, clearBuildPluginsEnv, overrides }) => {
+                const buildRoot = path.resolve(uploadDir, APP_DIR);
+                const bundler = BUNDLERS[0];
+                const outDir = getOutDir(buildRoot, `${bundler.name}-${suffix}`);
+                const skippedRequests: UploadRequest[] = [];
+                nock.cleanAll();
+                nock('https://debugger-intake.datadoghq.com')
+                    .persist()
+                    .post('/api/v2/debugger')
+                    .query(true)
+                    .reply(function recordUpload(uri, body) {
+                        const contentType = this.req.headers['content-type'];
+                        const functions = getUploadedFunctions(body, contentType);
+                        skippedRequests.push({
+                            path: this.req.path,
+                            apiKey: this.req.headers['dd-api-key'],
+                            functions,
+                        });
+                        return [202, '{}'];
+                    });
+
+                const savedBuildPluginsEnv = process.env.BUILD_PLUGINS_ENV;
+                if (clearBuildPluginsEnv) {
+                    delete process.env.BUILD_PLUGINS_ENV;
+                }
+
+                try {
+                    const config = getBundlerConfig(
+                        bundler.name,
+                        buildRoot,
+                        {
+                            ...PLUGIN_OVERRIDES,
+                            enableGit: true,
+                            metadata: { version: '1.0.0', service: 'fixture-service' },
+                            ...overrides,
+                        },
+                        {
+                            entry: { main: './src/main.js' },
+                            outDir,
+                        },
+                    );
+                    const { errors } = await bundler.run(buildRoot, config);
+                    const outputIds = await getOutputFunctionIds(outDir);
+
+                    const expectedFunctionId = hashFunctionId('app/src/math.js;add');
+                    expect(errors).toEqual([]);
+                    expect(skippedRequests).toHaveLength(0);
+                    expect(outputIds).toContain(expectedFunctionId);
+                } finally {
+                    if (clearBuildPluginsEnv) {
+                        if (savedBuildPluginsEnv === undefined) {
+                            delete process.env.BUILD_PLUGINS_ENV;
+                        } else {
+                            process.env.BUILD_PLUGINS_ENV = savedBuildPluginsEnv;
+                        }
+                    }
+                }
+            },
+        );
     });
 
     describe('subset instrumentation and skipped functions', () => {

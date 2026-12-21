@@ -30,6 +30,7 @@ const makeOptions = (
     exportedOnlyDepth: undefined,
     decorators: 'legacy',
     exceptionReplay: false,
+    uploadSymbols: true,
     ...overrides,
 });
 
@@ -224,6 +225,7 @@ describe('getLiveDebuggerPlugin', () => {
             };
             const uploadContext = getContextMock({
                 buildRoot: '/',
+                env: 'production',
                 auth: { apiKey: 'test-key', site: 'datadoghq.com' },
             });
             const plugin = getLiveDebuggerPlugin(

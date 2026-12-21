@@ -146,7 +146,7 @@ const getCanaryBuildSymbolsOutput = (
         await writeSymbolTable(payload, symbolsPath, outDir, log);
 
         const options = validateOptions({ liveDebugger: { enable: true } }, log);
-        const context = getContextMock({ auth: { site: 'datadoghq.com' } });
+        const context = getContextMock({ env: 'production', auth: { site: 'datadoghq.com' } });
         const symbolTable = getSymbolTablePlugin(options, context, log, () => true);
         const report = getMockBuildReport();
         await symbolTable.hooks.buildReport?.(report);

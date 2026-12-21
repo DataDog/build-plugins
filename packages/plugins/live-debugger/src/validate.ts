@@ -163,6 +163,14 @@ export const validateOptions = (config: Options, log: Logger): LiveDebuggerOptio
         errors.push(`${red('exceptionReplay')} must be a boolean`);
     }
 
+    // Validate uploadSymbols option
+    if (
+        pluginConfig.uploadSymbols !== undefined &&
+        typeof pluginConfig.uploadSymbols !== 'boolean'
+    ) {
+        errors.push(`${red('uploadSymbols')} must be a boolean`);
+    }
+
     // Throw if there are any errors
     if (errors.length) {
         log.error(`\n  - ${errors.join('\n  - ')}`);
@@ -191,5 +199,6 @@ export const validateOptions = (config: Options, log: Logger): LiveDebuggerOptio
         exportedOnlyDepth,
         decorators: pluginConfig.decorators ?? 'legacy',
         exceptionReplay: pluginConfig.exceptionReplay ?? false,
+        uploadSymbols: pluginConfig.uploadSymbols ?? true,
     };
 };

@@ -7,6 +7,7 @@ import { uploadSourcemaps } from '@dd/error-tracking-plugin/sourcemaps/index';
 import { getRepositoryData, newSimpleGit } from '@dd/internal-git-plugin/helpers';
 import {
     defaultPluginOptions,
+    enableUploadsInTest,
     getRepositoryDataMock,
     getSourcemapsConfiguration,
 } from '@dd/tests/_jest/helpers/mocks';
@@ -64,6 +65,7 @@ describe('Git Plugin', () => {
                     sourcemaps: getSourcemapsConfiguration(),
                 },
                 customPlugins: ({ context }) => {
+                    context.env = 'development';
                     return [
                         {
                             name: 'custom-test-hook-plugin',
@@ -128,14 +130,17 @@ describe('Git Plugin', () => {
             ...pluginOptions,
             gitRepositoryUrl: ` ${repositoryUrl} `,
             errorTracking: { sourcemaps: getSourcemapsConfiguration() },
-            customPlugins: () => [
-                {
-                    name: 'observe-git-override',
-                    git(data) {
-                        hookReports.push(data);
+            customPlugins: ({ context }) => {
+                context.env = 'development';
+                return [
+                    {
+                        name: 'observe-git-override',
+                        git(data) {
+                            hookReports.push(data);
+                        },
                     },
-                },
-            ],
+                ];
+            },
         });
 
         expect(errors).toHaveLength(0);
@@ -153,6 +158,7 @@ describe('Git Plugin', () => {
             newSimpleGitMocked.mockResolvedValue(createMockSimpleGit(oneRemote));
             const pluginConfig: Options = {
                 ...pluginOptions,
+                customPlugins: enableUploadsInTest,
                 errorTracking: {
                     // We need sourcemaps to trigger the git plugin.
                     sourcemaps: getSourcemapsConfiguration(),
@@ -182,11 +188,23 @@ describe('Git Plugin', () => {
             expect(getRepositoryDataMocked).not.toHaveBeenCalled();
         });
 
+        test('Should not run in test environments by default', async () => {
+            const pluginConfig: Options = {
+                ...pluginOptions,
+                errorTracking: {
+                    sourcemaps: getSourcemapsConfiguration(),
+                },
+            };
+            await runBundlers(pluginConfig, {}, [BUNDLERS[0].name]);
+            expect(getRepositoryDataMocked).not.toHaveBeenCalled();
+        });
+
         test('Should not run if we disable it from the configuration', async () => {
             const pluginConfig: Options = {
                 ...pluginOptions,
                 enableGit: false,
                 gitRepositoryUrl: 'https://github.com/user/canonical',
+                customPlugins: enableUploadsInTest,
                 errorTracking: {
                     sourcemaps: getSourcemapsConfiguration(),
                 },
@@ -209,6 +227,7 @@ describe('Git Plugin', () => {
                     sourcemaps: getSourcemapsConfiguration(),
                 },
                 customPlugins: ({ context }) => {
+                    context.env = 'development';
                     return [
                         {
                             name: 'custom-test-hook-plugin',

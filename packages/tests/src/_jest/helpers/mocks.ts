@@ -17,6 +17,7 @@ import type {
     AuthOptionsWithDefaults,
     BuildReport,
     FileReport,
+    GetCustomPlugins,
     GetPluginsArg,
     GlobalContext,
     GlobalData,
@@ -254,6 +255,13 @@ export const getMockBuildReport = (overrides: Partial<BuildReport> = {}): BuildR
     ...overrides,
     bundler: getMockBundler(overrides.bundler),
 });
+
+// Re-enable uploads and git collection inside Jest tests without turning on
+// Datadog internal analytics or forwarded logs (which only run in "production").
+export const enableUploadsInTest: GetCustomPlugins = ({ context }) => {
+    context.env = 'development';
+    return [];
+};
 
 export const getGetPluginsArg = (
     optionsOverrides: Partial<OptionsWithDefaults> = {},
