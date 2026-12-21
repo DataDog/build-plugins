@@ -24,6 +24,7 @@
     -   [Develop on both our monorepo and `build-plugins` locally](#develop-on-both-our-monorepo-and-build-plugins-locally)
     -   [Update our frontend monorepo's version of plugins](#update-our-frontend-monorepos-version-of-plugins)
     -   [Publish a dev/alpha/beta version of the plugins to consume in Datadog's Frontend monorepo](#publish-a-devalphabeta-version-of-the-plugins-to-consume-in-datadogs-frontend-monorepo)
+-   [Work with an external project](#work-with-an-external-project)
 -   [Misc. Tooling](#misc-tooling)
 <!-- #toc -->
 
@@ -431,6 +432,45 @@ yarn update-build-plugins 2.5.1-dev.0
 ```
 
 Commit and push the changes.
+
+</details>
+
+## Work with an external project
+
+<details>
+<summary>Unfold to learn more</summary>
+
+To test a local build in another project, link it with `npm link`:
+
+```bash
+# 1. Build the package you're testing.
+cd packages/published/vite-plugin
+yarn build
+
+# 2. From the repo's root, point every @datadog/*-plugin's "exports" at its built files.
+#    Without this, the external project loads the raw TypeScript sources.
+cd ../../..
+yarn cli prepare-link
+
+# 3. Register the package as linkable.
+cd packages/published/vite-plugin
+npm link
+
+# 4. From the external project, use the local build.
+cd /path/to/external-project
+npm link @datadog/vite-plugin
+# Should print .../build-plugins/packages/published/vite-plugin/dist/src/index.js
+node -e "console.log(require.resolve('@datadog/vite-plugin'))"
+
+# 5. Clean up.
+npm unlink --no-save @datadog/vite-plugin
+cd /path/to/build-plugins/packages/published/vite-plugin
+npm unlink
+cd ../../..
+yarn cli prepare-link --revert
+```
+
+The same steps work for any `@datadog/*-plugin` package.
 
 </details>
 
