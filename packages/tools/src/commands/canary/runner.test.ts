@@ -674,6 +674,188 @@ describe('canary runner', () => {
         },
     );
 
+    const sigbusExitCode = 128 + os.constants.signals.SIGBUS;
+    const sigkillExitCode = 128 + os.constants.signals.SIGKILL;
+    const toolchainCrashCases = [
+        {
+            description: 'blame the target when an instrumented build is killed by SIGABRT',
+            orderPrefix: ['control', 'all-functions'],
+            failingLabel: 'build:all-functions',
+            failureResult: {
+                durationMs: 500,
+                exitCode: null,
+                output: "thread '<unknown>' has overflowed its stack\n",
+                signal: 'SIGABRT',
+            },
+            expectedKind: 'target',
+            expectedStage: 'phase:webpack-production:all-functions:build',
+            expectedMessage: 'build:all-functions failed with signal SIGABRT.',
+            expectedCommands: ['build:control', 'validate:control', 'build:all-functions'],
+        },
+        {
+            description:
+                'skip running control when an instrumented build is terminated by SIGTERM first',
+            orderPrefix: ['named-only'],
+            failingLabel: 'build:named-only',
+            failureResult: { durationMs: 500, exitCode: null, output: '', signal: 'SIGTERM' },
+            expectedKind: 'target',
+            expectedStage: 'phase:webpack-production:named-only:build',
+            expectedMessage: 'build:named-only failed with signal SIGTERM.',
+            expectedCommands: ['build:named-only'],
+        },
+        {
+            description: 'blame the target on a platform signal exit code such as SIGBUS',
+            orderPrefix: ['control', 'all-functions'],
+            failingLabel: 'build:all-functions',
+            failureResult: { durationMs: 500, exitCode: sigbusExitCode, output: '', signal: null },
+            expectedKind: 'target',
+            expectedStage: 'phase:webpack-production:all-functions:build',
+            expectedMessage: `build:all-functions failed with exit code ${sigbusExitCode} (SIGBUS).`,
+            expectedCommands: ['build:control', 'validate:control', 'build:all-functions'],
+        },
+        {
+            description:
+                'blame the target when Yarn Switch turns a pre-build Rust stack overflow into exit code 1',
+            orderPrefix: ['control', 'all-functions'],
+            failingLabel: 'build:all-functions',
+            failureResult: {
+                durationMs: 500,
+                exitCode: 1,
+                output:
+                    "\u001b[31mthread '<unknown>' has overflowed its stack\u001b[0m\n" +
+                    'fatal runtime error: stack overflow, aborting\n',
+                signal: null,
+            },
+            expectedKind: 'target',
+            expectedStage: 'phase:webpack-production:all-functions:build',
+            expectedMessage: 'build:all-functions failed with exit code 1 (native stack overflow).',
+            expectedCommands: ['build:control', 'validate:control', 'build:all-functions'],
+        },
+        {
+            description:
+                'still blame the plugin when a Rust stack overflow happens after build output started',
+            orderPrefix: ['control', 'all-functions'],
+            failingLabel: 'build:all-functions',
+            failureResult: {
+                durationMs: 500,
+                exitCode: 1,
+                output: "[build-spa] Building entries...\nthread 'rspack-worker' has overflowed its stack\n",
+                signal: null,
+            },
+            expectedKind: 'plugin',
+            expectedStage: 'phase:webpack-production:all-functions:build',
+            expectedMessage: 'build:all-functions failed with exit code 1 (native stack overflow).',
+            expectedCommands: ['build:control', 'validate:control', 'build:all-functions'],
+        },
+        {
+            description:
+                'still blame the plugin when a mid-build Rust stack overflow aborts directly with SIGABRT',
+            orderPrefix: ['control', 'all-functions'],
+            failingLabel: 'build:all-functions',
+            failureResult: {
+                durationMs: 500,
+                exitCode: null,
+                output:
+                    "[build-spa] Building entries...\nthread 'rspack-worker' has overflowed its stack\n" +
+                    'fatal runtime error: stack overflow, aborting\n',
+                signal: 'SIGABRT',
+            },
+            expectedKind: 'plugin',
+            expectedStage: 'phase:webpack-production:all-functions:build',
+            expectedMessage: 'build:all-functions failed with signal SIGABRT.',
+            expectedCommands: ['build:control', 'validate:control', 'build:all-functions'],
+        },
+        {
+            description:
+                'still blame the plugin when an instrumented build is OOM-killed with SIGKILL',
+            orderPrefix: ['named-only'],
+            failingLabel: 'build:named-only',
+            failureResult: { durationMs: 500, exitCode: null, output: '', signal: 'SIGKILL' },
+            expectedKind: 'plugin',
+            expectedStage: 'phase:webpack-production:named-only:build',
+            expectedMessage: 'build:named-only failed with signal SIGKILL.',
+            expectedCommands: ['build:named-only', 'build:control', 'validate:control'],
+        },
+        {
+            description: 'still blame the plugin when a shell forwards SIGKILL as exit code 137',
+            orderPrefix: ['control', 'all-functions'],
+            failingLabel: 'build:all-functions',
+            failureResult: { durationMs: 500, exitCode: sigkillExitCode, output: '', signal: null },
+            expectedKind: 'plugin',
+            expectedStage: 'phase:webpack-production:all-functions:build',
+            expectedMessage: `build:all-functions failed with exit code ${sigkillExitCode} (SIGKILL).`,
+            expectedCommands: ['build:control', 'validate:control', 'build:all-functions'],
+        },
+        {
+            description:
+                'still blame the plugin when an instrumented build hits V8 JavaScript heap OOM',
+            orderPrefix: ['control', 'all-functions'],
+            failingLabel: 'build:all-functions',
+            failureResult: {
+                durationMs: 500,
+                exitCode: null,
+                output: 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n',
+                signal: 'SIGABRT',
+            },
+            expectedKind: 'plugin',
+            expectedStage: 'phase:webpack-production:all-functions:build',
+            expectedMessage: 'build:all-functions failed with signal SIGABRT.',
+            expectedCommands: ['build:control', 'validate:control', 'build:all-functions'],
+        },
+    ];
+
+    test.each(toolchainCrashCases)(
+        'should $description',
+        async ({
+            orderPrefix,
+            failingLabel,
+            failureResult,
+            expectedKind,
+            expectedStage,
+            expectedMessage,
+            expectedCommands,
+        }) => {
+            await writeVariantOutputs(TEST_ROOT);
+            const runId = findRunIdStartingWith(orderPrefix);
+            const target = createSyntheticTarget(TEST_ROOT, []);
+            const commands: string[] = [];
+            const runCommand: RunCommand = async (spec) => {
+                commands.push(spec.label);
+                if (spec.label === failingLabel) {
+                    return failureResult;
+                }
+                return successfulResult(1);
+            };
+            const reportPath = path.resolve(TEST_ROOT, 'toolchain-crash-report.json');
+            const promise = runCanary({
+                abortSignal: undefined,
+                alert: undefined,
+                buildPluginsRoot: process.cwd(),
+                cleanup: true,
+                getPublishedAt: unknownPublishTimes,
+                install: false,
+                networkRetryDelaysMs: [],
+                phaseSelection: 'all',
+                reportPath,
+                root: TEST_ROOT,
+                runCommand,
+                runId,
+                runtime: undefined,
+                target,
+            });
+
+            await expect(promise).rejects.toThrow(expectedMessage);
+            expect(commands).toEqual(expectedCommands);
+            const serialized = await readFile(reportPath);
+            const report: unknown = JSON.parse(serialized);
+            expect(report).toMatchObject({
+                status: 'failed',
+                failureKind: expectedKind,
+                failures: [{ message: expectedMessage, stage: expectedStage }],
+            });
+        },
+    );
+
     test('should name the failing step of a variant', async () => {
         await writeVariantOutputs(TEST_ROOT);
         const phase: CanaryPhase = {

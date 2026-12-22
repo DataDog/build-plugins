@@ -26,14 +26,30 @@ describe('canary target command environment', () => {
             },
         },
         {
-            description: 'remove the shim folders of outer Yarn runs',
+            description: 'remove the shim folders of outer Yarn runs and keep Yarn Switch on PATH',
             input: {
                 BERRY_BIN_FOLDER: shimFolder,
-                PATH: [shimFolder, '/tmp/xfs-5678', '/tmp/tools', '/usr/bin'].join(path.delimiter),
+                PATH: [shimFolder, '/tmp/xfs-5678', '/home/ci/.yarn/switch/bin', '/usr/bin'].join(
+                    path.delimiter,
+                ),
+                YARNSW_DETECTED_ROOT: '/build-plugins',
+                YARNSW_EXEC_PATH: '/home/ci/.yarn/switch/bin/yarn',
+                YARNSW_PATH: '/home/ci/.yarn/switch/bin/yarn',
+                npm_lifecycle_event: 'cli',
+                npm_package_json: '/build-plugins/packages/tools/package.json',
+                npm_package_name: '@dd/tools',
+                npm_package_version: '',
             },
             expected: {
                 BERRY_BIN_FOLDER: undefined,
-                PATH: ['/tmp/tools', '/usr/bin'].join(path.delimiter),
+                PATH: ['/home/ci/.yarn/switch/bin', '/usr/bin'].join(path.delimiter),
+                YARNSW_DETECTED_ROOT: undefined,
+                YARNSW_EXEC_PATH: undefined,
+                YARNSW_PATH: undefined,
+                npm_lifecycle_event: undefined,
+                npm_package_json: undefined,
+                npm_package_name: undefined,
+                npm_package_version: undefined,
             },
         },
         {

@@ -8,9 +8,11 @@ import { execute, slugify } from '@dd/tools/helpers';
 import type { ChildProcess } from 'child_process';
 import { spawn } from 'child_process';
 import { glob } from 'glob';
+import os from 'os';
 import path from 'path';
 import { performance } from 'perf_hooks';
 import type { Readable, Writable } from 'stream';
+import { stripVTControlCharacters } from 'util';
 import { gzipSync } from 'zlib';
 
 import { formatRunAlert } from './alert';
@@ -57,13 +59,24 @@ const normalizeError = (error: unknown): Error => {
 
 export class CanaryCommandError extends Error {}
 
-// A command that exited unsuccessfully, with its output.
+// A command that exited unsuccessfully, with its output and crash classification.
 export class CanaryFailedCommandError extends CanaryCommandError {
     readonly output: string;
+    readonly toolchainCrash: boolean;
 
-    constructor(message: string, output: string) {
+    constructor(
+        message: string,
+        {
+            output,
+            toolchainCrash,
+        }: {
+            output: string;
+            toolchainCrash: boolean;
+        },
+    ) {
         super(message);
         this.output = output;
+        this.toolchainCrash = toolchainCrash;
     }
 }
 
@@ -98,12 +111,135 @@ class VariantStepError extends Error {
     }
 }
 
-// The output of the command behind a failure, when a command failed.
-const getFailedCommandOutput = (error: unknown): string | undefined => {
+const FATAL_SIGNAL_NAMES = [
+    'SIGHUP',
+    'SIGINT',
+    'SIGQUIT',
+    'SIGILL',
+    'SIGTRAP',
+    'SIGABRT',
+    'SIGBUS',
+    'SIGFPE',
+    'SIGKILL',
+    'SIGSEGV',
+    'SIGPIPE',
+    'SIGALRM',
+    'SIGTERM',
+    'SIGXCPU',
+    'SIGXFSZ',
+    'SIGSYS',
+] as const;
+
+// Maps POSIX shell exit codes (`128 + signal`) to their signal name on this
+// platform, so signals whose numbers differ by OS (such as SIGBUS) match accurately.
+const SIGNAL_EXIT_CODES: Record<number, string> = {};
+for (const name of FATAL_SIGNAL_NAMES) {
+    const signalNumber = os.constants.signals[name];
+    if (typeof signalNumber === 'number' && signalNumber > 0) {
+        SIGNAL_EXIT_CODES[128 + signalNumber] = name;
+    }
+}
+
+// Rust binaries such as Yarn 6 abort on native stack overflow, and wrappers like
+// Yarn Switch turn that SIGABRT into exit code 1.
+const NATIVE_STACK_OVERFLOW_PATTERNS = [
+    /\bthread '[^']+' has overflowed its stack\b/,
+    /\bfatal runtime error: stack overflow\b/,
+];
+
+// Lines emitted by Rust's stack-overflow abort handler (and shells reporting the
+// resulting SIGABRT) when a package-manager launcher crashes before the build
+// prints anything. Targets must invoke Yarn Switch directly so no wrapper warning
+// lines precede the abort output.
+const PRE_BUILD_STACK_OVERFLOW_LINE_PATTERNS = [
+    ...NATIVE_STACK_OVERFLOW_PATTERNS,
+    /^aborted(?:\s+\(core dumped\))?$/i,
+];
+
+// Node.js aborts with SIGABRT on V8 JavaScript heap exhaustion; unlike native or
+// external crashes, a heap OOM that only happens in an instrumented build points
+// to Live Debugger.
+const JS_HEAP_OOM_PATTERN = /JavaScript heap out of memory/i;
+
+// When a child receives SIGKILL while the canary process survives, the usual
+// cause is the Linux OOM killer; like V8 heap OOM, an instrumented-only OOM
+// points to Live Debugger rather than the target.
+const OOM_KILL_SIGNAL = 'SIGKILL';
+
+const getSignalForExitCode = (exitCode: number | null): string | undefined => {
+    return exitCode === null ? undefined : SIGNAL_EXIT_CODES[exitCode];
+};
+
+const getStackOverflowKind = (plainOutput: string): 'none' | 'pre-build' | 'in-build' => {
+    const nonEmptyLines = plainOutput
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+    const hasOverflow = nonEmptyLines.some((line) =>
+        NATIVE_STACK_OVERFLOW_PATTERNS.some((pattern) => pattern.test(line)),
+    );
+    if (!hasOverflow) {
+        return 'none';
+    }
+    const isOnlyAbortLines = nonEmptyLines.every((line) =>
+        PRE_BUILD_STACK_OVERFLOW_LINE_PATTERNS.some((pattern) => pattern.test(line)),
+    );
+    return isOnlyAbortLines ? 'pre-build' : 'in-build';
+};
+
+// Classifies a failed command once, returning its failure description and
+// whether it looks like a toolchain/external crash rather than a Live Debugger
+// regression. Trade-off: non-OOM native signals (such as SIGSEGV, SIGBUS,
+// SIGTERM, or SIGABRT without V8 heap OOM) and pre-build Rust stack overflows
+// (like Yarn 6 crashing before the build starts) are treated as target failures;
+// SIGKILL, V8 heap OOMs, and mid-build Rust stack overflows (such as Rspack/SWC
+// overflowing after build output began) still compare against control so plugin
+// regressions aren't hidden.
+const analyzeCommandFailure = (
+    result: CommandResult,
+): { description: string; toolchainCrash: boolean } => {
+    const plainOutput = stripVTControlCharacters(result.output);
+    const forwardedSignal =
+        result.signal === null ? getSignalForExitCode(result.exitCode) : undefined;
+    const effectiveSignal = result.signal ?? forwardedSignal;
+    const stackOverflow = getStackOverflowKind(plainOutput);
+
+    const exitCode = result.exitCode ?? 'unknown';
+    let description: string;
+    if (result.signal !== null) {
+        description = `signal ${result.signal}`;
+    } else if (forwardedSignal !== undefined) {
+        description = `exit code ${exitCode} (${forwardedSignal})`;
+    } else if (stackOverflow !== 'none') {
+        description = `exit code ${exitCode} (native stack overflow)`;
+    } else {
+        description = `exit code ${exitCode}`;
+    }
+
+    if (stackOverflow === 'in-build') {
+        return { description, toolchainCrash: false };
+    }
+    if (stackOverflow === 'pre-build') {
+        return { description, toolchainCrash: true };
+    }
+    if (effectiveSignal === undefined) {
+        return { description, toolchainCrash: false };
+    }
+    if (effectiveSignal === OOM_KILL_SIGNAL) {
+        return { description, toolchainCrash: false };
+    }
+    if (effectiveSignal === 'SIGABRT' && JS_HEAP_OOM_PATTERN.test(plainOutput)) {
+        return { description, toolchainCrash: false };
+    }
+    return { description, toolchainCrash: true };
+};
+
+// The failed command behind an error, when a command failed.
+const getFailedCommandError = (error: unknown): CanaryFailedCommandError | undefined => {
     let current = error;
     while (current instanceof Error) {
         if (current instanceof CanaryFailedCommandError) {
-            return current.output;
+            return current;
         }
         current = current.cause;
     }
@@ -255,17 +391,15 @@ export const runCheckedCommand = async (
     spec: CommandSpec,
 ): Promise<CommandResult> => {
     const result = await runCommand(spec);
-    if (result.exitCode === 0) {
+    if (result.exitCode === 0 && result.signal === null) {
         return result;
     }
 
-    const exitDescription = result.signal
-        ? `signal ${result.signal}`
-        : `exit code ${result.exitCode ?? 'unknown'}`;
-    throw new CanaryFailedCommandError(
-        `${spec.label} failed with ${exitDescription}.`,
-        result.output,
-    );
+    const { description, toolchainCrash } = analyzeCommandFailure(result);
+    throw new CanaryFailedCommandError(`${spec.label} failed with ${description}.`, {
+        output: result.output,
+        toolchainCrash,
+    });
 };
 
 const getArtifactFiles = async (spec: ArtifactSpec): Promise<string[]> => {
@@ -494,7 +628,10 @@ const runPhase = async ({
                 throw error;
             }
             const stage = `phase:${phase.id}:${variant}:${error.step}`;
+            const failedCommand = getFailedCommandError(error);
+            const toolchainCrashed = failedCommand?.toolchainCrash === true;
             const controlPassed =
+                !toolchainCrashed &&
                 variant !== 'control' &&
                 (results.control !== undefined ||
                     (await controlPasses({ phase, root, runCommand })));
@@ -651,7 +788,8 @@ const findFailureRegistryHold = async (
     error: unknown,
     getPublishedAt: GetPublishedAt,
 ): Promise<HeldPackage[] | undefined> => {
-    const output = getFailedCommandOutput(error);
+    const failedCommand = getFailedCommandError(error);
+    const output = failedCommand?.output;
     if (output === undefined) {
         return undefined;
     }
