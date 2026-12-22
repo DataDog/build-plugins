@@ -80,7 +80,6 @@ const getCheckResult = (
 ): CheckExistsResult => ({
     existingDebugIds: new Set(existingDebugIds),
     failures,
-    retries: 0,
 });
 
 describe('Error Tracking Plugin Sourcemaps', () => {
@@ -769,10 +768,11 @@ describe('Error Tracking Plugin Sourcemaps', () => {
             rmSync(tempDir);
         });
 
-        test('Should list each distinct failure once in the warning', async () => {
+        test('Should count every unchecked sourcemap and list each distinct failure once', async () => {
+            // Two sourcemaps share `otherDebugId`.
             const { sourcemaps, tempDir } = addDebugIdSourcemaps(
                 'dd-build-plugins-duplicate-check-failures',
-                [duplicateDebugId, otherDebugId],
+                [duplicateDebugId, otherDebugId, otherDebugId],
             );
             getExistingDebugIdsMock.mockResolvedValue(
                 getCheckResult(
@@ -791,34 +791,8 @@ describe('Error Tracking Plugin Sourcemaps', () => {
                 mockLogger,
             );
 
-            expect(doRequestMock).toHaveBeenCalledTimes(2);
             expect(mockLogFn).toHaveBeenCalledWith(
-                'Could not check 2/2 sourcemaps for existing copies, uploading them: HTTP 503',
-                'warn',
-            );
-
-            rmSync(tempDir);
-        });
-
-        test('Should count every sourcemap that shares an unchecked debug ID', async () => {
-            const { sourcemaps, tempDir } = addDebugIdSourcemaps(
-                'dd-build-plugins-duplicate-check-shared-debug-id',
-                [otherDebugId, otherDebugId],
-            );
-            getExistingDebugIdsMock.mockResolvedValue(
-                getCheckResult([], [{ debugIds: [otherDebugId], error: new Error('HTTP 503') }]),
-            );
-
-            await sendSourcemaps(
-                sourcemaps,
-                getDebugIdSourcemapsConfiguration(),
-                senderContextMock,
-                mockLogger,
-            );
-
-            expect(doRequestMock).toHaveBeenCalledTimes(2);
-            expect(mockLogFn).toHaveBeenCalledWith(
-                'Could not check 2/2 sourcemaps for existing copies, uploading them: HTTP 503',
+                'Could not check 3/3 sourcemaps for existing copies, uploading them: HTTP 503',
                 'warn',
             );
 

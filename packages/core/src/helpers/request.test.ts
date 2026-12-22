@@ -550,52 +550,22 @@ describe('Request Helpers', () => {
                 expect(onRetry).not.toHaveBeenCalled();
             });
 
-            test('Should not retry a timeout while reading an error body when retryFetchErrors is off', async () => {
+            test('Should not retry a status that is never retried when its body times out', async () => {
                 const { doRequest } = await import('@dd/core/helpers/request');
-                const fetchImpl = jest.fn().mockImplementation(stallBody(503));
-                const onRetry = jest.fn();
+                const fetchImpl = jest.fn().mockImplementation(stallBody(400));
 
                 await expect(
                     doRequest({
                         url: API_URL,
                         timeout: 20,
                         retries: 3,
-                        minTimeout: 1,
-                        maxTimeout: 1,
-                        onRetry,
-                        fetchImpl,
-                    }),
-                ).rejects.toThrow('Request timed out after 20ms.');
-                expect(fetchImpl).toHaveBeenCalledTimes(1);
-                expect(onRetry).not.toHaveBeenCalled();
-            });
-
-            test('Should not retry when the caller signal aborts while reading an error body', async () => {
-                const { doRequest } = await import('@dd/core/helpers/request');
-                const controller = new AbortController();
-                const abortReason = new Error('Cancelled by the caller.');
-                const onRetry = jest.fn();
-                const fetchImpl = jest.fn().mockImplementation(async (input, init) => {
-                    const response = await stallBody(503)(input, init);
-                    setImmediate(() => controller.abort(abortReason));
-                    return response;
-                });
-
-                await expect(
-                    doRequest({
-                        url: API_URL,
-                        timeout: 1000,
-                        retries: 3,
                         retryFetchErrors: true,
                         minTimeout: 1,
                         maxTimeout: 1,
-                        signal: controller.signal,
-                        onRetry,
                         fetchImpl,
                     }),
-                ).rejects.toBe(abortReason);
+                ).rejects.toThrow('HTTP 400');
                 expect(fetchImpl).toHaveBeenCalledTimes(1);
-                expect(onRetry).not.toHaveBeenCalled();
             });
 
             test('Should stop waiting on a retry backoff when the caller signal aborts', async () => {

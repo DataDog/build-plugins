@@ -212,15 +212,14 @@ const getDuplicateDebugIds = async (
 
     const checkTimer = log.time('check existing sourcemaps');
     try {
-        const { existingDebugIds, failures, retries } = await getExistingDebugIds(debugIds, {
+        const { existingDebugIds, failures } = await getExistingDebugIds(debugIds, {
             apiKey,
             bundlerName: context.bundlerName,
             site: context.site,
             version: context.version,
         });
-        const retriesSummary = retries > 0 ? ` after ${retries} retries` : '';
         log.debug(
-            `Found ${green(`${existingDebugIds.size}/${debugIds.length}`)} debug IDs that already exist in Datadog${retriesSummary}.`,
+            `Found ${green(`${existingDebugIds.size}/${debugIds.length}`)} debug IDs that already exist in Datadog.`,
         );
 
         if (failures.length > 0) {

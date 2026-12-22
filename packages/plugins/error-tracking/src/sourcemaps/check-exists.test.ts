@@ -252,19 +252,6 @@ describe('Error Tracking Plugin check-exists', () => {
             expect(failures).toEqual([]);
         });
 
-        test('Should count the retries across batches', async () => {
-            doRequestMock.mockImplementation(async (opts) => {
-                const retryError = new Error('Request timed out after 5000ms.');
-                opts.onRetry?.(retryError, 1);
-                opts.onRetry?.(retryError, 2);
-                return answerWith([])(opts);
-            });
-
-            const { retries } = await getExistingDebugIds(getDebugIds(1500), contextMock);
-
-            expect(retries).toBe(4);
-        });
-
         test('Should give up on the remaining batches once the overall deadline passes', async () => {
             const deadline = new AbortController();
             const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
@@ -322,7 +309,7 @@ describe('Error Tracking Plugin check-exists', () => {
                 expect(fetchSpy).toHaveBeenCalledTimes(2);
 
                 deadline.abort();
-                const { existingDebugIds, failures, retries } = await resultPromise;
+                const { existingDebugIds, failures } = await resultPromise;
 
                 expect(existingDebugIds).toEqual(new Set(debugIds.slice(0, 1000)));
                 expect(failures).toEqual([
@@ -333,7 +320,6 @@ describe('Error Tracking Plugin check-exists', () => {
                         ),
                     },
                 ]);
-                expect(retries).toBe(1);
 
                 // The interrupted retry never sends its request.
                 await jest.advanceTimersByTimeAsync(CHECK_EXISTS_MAX_RETRY_DELAY_MS);

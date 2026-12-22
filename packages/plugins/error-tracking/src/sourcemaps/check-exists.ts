@@ -50,7 +50,6 @@ export type CheckExistsResult = {
     existingDebugIds: Set<string>;
     // Batches that could not be checked, even after retries. Their sourcemaps must be uploaded.
     failures: CheckExistsFailure[];
-    retries: number;
 };
 
 const toError = (error: unknown): Error =>
@@ -63,7 +62,7 @@ export const getExistingDebugIds = async (
     debugIds: string[],
     context: CheckExistsContext,
 ): Promise<CheckExistsResult> => {
-    const result: CheckExistsResult = { existingDebugIds: new Set(), failures: [], retries: 0 };
+    const result: CheckExistsResult = { existingDebugIds: new Set(), failures: [] };
     const batches = [...getCheckExistsBatches(debugIds)];
     if (batches.length === 0) {
         return result;
@@ -113,9 +112,6 @@ export const getExistingDebugIds = async (
                 type: 'json',
                 url,
                 getData: () => requestData,
-                onRetry: () => {
-                    result.retries += 1;
-                },
             });
 
             const results = response?.data?.attributes?.results;
