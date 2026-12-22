@@ -5,6 +5,7 @@
 import { FUNCTION_ID_SEPARATOR } from '../constants';
 import { isOutsideRoot } from '../transform/functionIdPath';
 import { canBeAncestorReadableId, parseFunctionId } from '../transform/functionId';
+import type { FunctionVariables } from '../transform/scopeTracker';
 
 import type {
     ChunkFunction,
@@ -429,6 +430,7 @@ export const buildSymbolTable = (
     chunks: ChunkFunctions[],
     readableIds: ReadonlyMap<string, string>,
     uninstrumentedFunctions: readonly ModuleUninstrumentedFunction[] = [],
+    functionVariables?: ReadonlyMap<string, FunctionVariables>,
 ): SymbolTableResult => {
     const entries = new Map<string, SymbolTableEntry>();
     const readableIdByKey = new Map<string, string>();
@@ -538,6 +540,7 @@ export const buildSymbolTable = (
 
             const existing = entries.get(key);
             if (!existing) {
+                const variables = functionVariables?.get(chunkFunction.functionId);
                 const entry: SymbolTableEntry = {
                     key,
                     functionId: chunkFunction.functionId,
@@ -547,6 +550,9 @@ export const buildSymbolTable = (
                     start: chunkFunction.start,
                     end: chunkFunction.end,
                     parentKey,
+                    ...(variables
+                        ? { paramNames: variables.params, localNames: variables.locals }
+                        : {}),
                 };
                 entries.set(key, entry);
                 readableIdByKey.set(key, readableId);

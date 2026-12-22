@@ -18,7 +18,7 @@ import type { UserConfig } from 'vite';
 
 // Where a probe lookup's function ID starts.
 const PROBE_CALL_START = 'globalThis.$dd?.';
-const ENTRY_CALL_MARKER = '?.({isLoadingCritical}';
+const ENTRY_CALL_MARKER = '?.([isLoadingCritical]';
 
 // Tiny rspack/webpack loader that publishes an identity source map for the
 // modules it touches. It is required because unplugin's rspack/webpack
@@ -344,9 +344,9 @@ describe('Live Debugger sourcemaps', () => {
             return { caseDir, entry, outDir };
         };
 
-        const OMITTED_THIS_ENTRY_CALL = /(?:\?\.|\$dd_p\d+)\(\{\s*value\s*\}\)/;
-        const WINDOW_ENTRY_CALL = /(?:\?\.|\$dd_p\d+)\(\{\s*value\s*\},\s*window\)/;
-        const THIS_ENTRY_CALL = /(?:\?\.|\$dd_p\d+)\(\{\s*value\s*\},\s*this\)/;
+        const OMITTED_THIS_ENTRY_CALL = /(?:\?\.|\$dd_p\d+)\(\[\s*value\s*\]\)/;
+        const WINDOW_ENTRY_CALL = /(?:\?\.|\$dd_p\d+)\(\[\s*value\s*\],\s*window\)/;
+        const THIS_ENTRY_CALL = /(?:\?\.|\$dd_p\d+)\(\[\s*value\s*\],\s*this\)/;
         const setContextPlugin: Plugin = {
             name: 'set-context',
             options: (inputOptions) => ({ ...inputOptions, context: 'window' }),

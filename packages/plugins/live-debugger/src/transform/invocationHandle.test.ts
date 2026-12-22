@@ -6,6 +6,7 @@ import { runInNewContext } from 'vm';
 
 import { transformCode } from './index';
 import type { TransformOptions } from './index';
+import type { FunctionVariablesMap } from './scopeTracker';
 
 const BASE_OPTIONS: Omit<TransformOptions, 'code'> = {
     filePath: '/src/utils.ts',
@@ -18,20 +19,18 @@ const BASE_OPTIONS: Omit<TransformOptions, 'code'> = {
     hasUndefinedTopLevelThis: false,
 };
 
+type RawArgs = Record<string, unknown> | unknown[] | 0;
+
 /**
  * Callable per-invocation handle returned by `$dd.<functionId>(args?, self?)`.
  *
  * Calling `handle(value?, frame?, self?)` records a return and returns `value`.
  * Calling `handle.$ddt(error, args?, self?)` records an uncaught throw.
  */
-type InvocationHandle = ((
-    value?: unknown,
-    frame?: Record<string, unknown> | 0,
-    self?: unknown,
-) => unknown) & {
+type InvocationHandle = ((value?: unknown, frame?: RawArgs, self?: unknown) => unknown) & {
     id: number;
     enteredWith: Record<string, unknown> | undefined;
-    $ddt: (error: unknown, args?: Record<string, unknown> | 0, self?: unknown) => void;
+    $ddt: (error: unknown, args?: RawArgs, self?: unknown) => void;
 };
 
 interface EntryRecord {
@@ -56,17 +55,14 @@ interface ProbeRuntime {
 }
 
 interface RuntimeHooks {
-    $dd: Record<
-        string,
-        (args?: Record<string, unknown> | 0, self?: unknown) => InvocationHandle | undefined
-    >;
+    $dd: Record<string, (args?: RawArgs, self?: unknown) => InvocationHandle | undefined>;
 }
 
 /**
  * Stand-in for the Browser Debugger SDK implementing the compact callable-handle contract:
  * `globalThis.$dd.<id>(args?, self?)` returns a callable handle identifying one invocation,
- * calling the handle reports a return with a combined `frame` (locals + reassigned params),
- * and `handle.$ddt(...)` reports a throw.
+ * calling the handle reports a return with a combined positional `frame` (locals + reassigned
+ * params), and `handle.$ddt(...)` reports a throw.
  *
  * `producesHandle: false` models an invocation where every probe was skipped
  * (sampling, entry condition, lifetime budget). Entry then returns undefined
@@ -74,13 +70,38 @@ interface RuntimeHooks {
  */
 const createProbeRuntime = (
     producesHandle: boolean,
+    functionVariables: FunctionVariablesMap,
 ): { runtime: ProbeRuntime; hooks: RuntimeHooks } => {
     const runtime: ProbeRuntime = { entries: [], exits: [] };
     let nextHandleId = 0;
 
+    const hydrateArgs = (
+        rawArgs: RawArgs | undefined,
+        paramNames: readonly string[] | undefined,
+    ): Record<string, unknown> | undefined => {
+        if (!rawArgs || typeof rawArgs !== 'object') {
+            return undefined;
+        }
+        if (!Array.isArray(rawArgs)) {
+            return rawArgs;
+        }
+        const hydrated: Record<string, unknown> = {};
+        for (let i = 0; i < rawArgs.length; i++) {
+            if (Object.prototype.hasOwnProperty.call(rawArgs, i)) {
+                if (!paramNames || i >= paramNames.length) {
+                    throw new Error(`Missing paramName for positional slot ${i}`);
+                }
+                hydrated[paramNames[i]] = rawArgs[i];
+            }
+        }
+        return hydrated;
+    };
+
     const partitionFrame = (
         entryArgs: Record<string, unknown> | undefined,
-        frame: Record<string, unknown> | 0 | undefined,
+        frame: RawArgs | undefined,
+        paramNames: readonly string[] | undefined,
+        localNames: readonly string[] | undefined,
     ): {
         args: Record<string, unknown> | undefined;
         locals: Record<string, unknown> | undefined;
@@ -90,6 +111,30 @@ const createProbeRuntime = (
         }
         let reassignedArgs: Record<string, unknown> | undefined;
         let locals: Record<string, unknown> | undefined;
+        if (Array.isArray(frame)) {
+            if (!localNames) {
+                throw new Error('Missing localNames for positional exit frame');
+            }
+            const localCount = localNames.length;
+            for (let i = 0; i < frame.length; i++) {
+                if (!Object.prototype.hasOwnProperty.call(frame, i)) {
+                    continue;
+                }
+                if (i < localCount) {
+                    locals ??= {};
+                    locals[localNames[i]] = frame[i];
+                } else if (paramNames && i - localCount < paramNames.length) {
+                    reassignedArgs ??= {};
+                    reassignedArgs[paramNames[i - localCount]] = frame[i];
+                } else {
+                    throw new Error(`Out-of-bounds positional exit frame slot ${i}`);
+                }
+            }
+            return {
+                args: reassignedArgs ? { ...entryArgs, ...reassignedArgs } : undefined,
+                locals,
+            };
+        }
         for (const key of Object.keys(frame)) {
             if (entryArgs && Object.prototype.hasOwnProperty.call(entryArgs, key)) {
                 reassignedArgs ??= {};
@@ -112,21 +157,25 @@ const createProbeRuntime = (
                 if (typeof prop !== 'string') {
                     return undefined;
                 }
-                return (rawArgs?: Record<string, unknown> | 0, self?: unknown) => {
+                const vars = functionVariables[prop];
+                const paramNames = vars?.params;
+                const localNames = vars?.locals;
+                return (rawArgs?: RawArgs, self?: unknown) => {
                     if (!producesHandle) {
                         return undefined;
                     }
-                    const entryArgs = rawArgs && typeof rawArgs === 'object' ? rawArgs : undefined;
+                    const entryArgs = hydrateArgs(rawArgs, paramNames);
                     const id = nextHandleId;
                     nextHandleId += 1;
 
                     const handle: InvocationHandle = Object.assign(
-                        (
-                            value?: unknown,
-                            frame?: Record<string, unknown> | 0,
-                            exitSelf?: unknown,
-                        ) => {
-                            const { args, locals } = partitionFrame(entryArgs, frame);
+                        (value?: unknown, frame?: RawArgs, exitSelf?: unknown) => {
+                            const { args, locals } = partitionFrame(
+                                entryArgs,
+                                frame,
+                                paramNames,
+                                localNames,
+                            );
                             runtime.exits.push({
                                 kind: 'return',
                                 handle,
@@ -140,15 +189,11 @@ const createProbeRuntime = (
                         {
                             id,
                             enteredWith: entryArgs,
-                            $ddt: (
-                                error: unknown,
-                                rawThrowArgs?: Record<string, unknown> | 0,
-                                exitSelf?: unknown,
-                            ) => {
-                                const throwArgs =
-                                    rawThrowArgs && typeof rawThrowArgs === 'object'
-                                        ? { ...entryArgs, ...rawThrowArgs }
-                                        : undefined;
+                            $ddt: (error: unknown, rawThrowArgs?: RawArgs, exitSelf?: unknown) => {
+                                const hydratedThrowArgs = hydrateArgs(rawThrowArgs, paramNames);
+                                const throwArgs = hydratedThrowArgs
+                                    ? { ...entryArgs, ...hydratedThrowArgs }
+                                    : undefined;
                                 runtime.exits.push({
                                     kind: 'throw',
                                     handle,
@@ -191,7 +236,7 @@ const runInstrumented = (
     supportsOptionalChaining = true,
 ): RunResult => {
     const transformed = transformCode({ ...BASE_OPTIONS, supportsOptionalChaining, code });
-    const { runtime, hooks } = createProbeRuntime(producesHandle);
+    const { runtime, hooks } = createProbeRuntime(producesHandle, transformed.functionVariables);
     const output: Record<string, unknown> = {};
     const sandbox = { ...hooks, ...helpers, out: output };
 

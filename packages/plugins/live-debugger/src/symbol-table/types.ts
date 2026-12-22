@@ -53,6 +53,9 @@ export type SymbolTableEntry = {
     end: SourcePosition | undefined;
     // Key of the enclosing function's entry, when it's in the same file.
     parentKey: string | undefined;
+    // Ordered parameter and top-level local variable names, used to hydrate positional arrays.
+    paramNames?: string[];
+    localNames?: string[];
 };
 
 export type SymbolTable = {

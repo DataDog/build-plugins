@@ -368,7 +368,7 @@ describe('getLiveDebuggerPlugin', () => {
             const handler = getHandler(makeOptions({ include: [], exclude: [] }));
             const result = handler('export const double = (x) => x * 2;', '/src/utils.js');
 
-            expect(result?.code).toContain('?.({x},this)');
+            expect(result?.code).toContain('?.([x],this)');
         });
     });
 
