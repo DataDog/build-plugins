@@ -28,6 +28,11 @@ receive the code produced by earlier transforms as `sourceOrHash`.
 Enable Rolldown's `experimental.nativeMagicString` to generate injection source maps in
 Rust. Builds without that capability use JavaScript MagicString.
 
+`vite serve` renders no chunks, so the static BEFORE, MIDDLE and AFTER contents are loaded by
+`<script type="module">` tags added to the HTML that goes through Vite's `transformIndexHtml`:
+BEFORE then MIDDLE at the start of `<head>`, AFTER at the end of `<body>`. BEFORE and AFTER
+per-chunk callbacks are skipped.
+
 There are three types of injection:
 
 ## Distant file

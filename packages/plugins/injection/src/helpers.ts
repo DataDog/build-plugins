@@ -93,6 +93,15 @@ export const getContentToInject = (
     return `${BEFORE_INJECTION}\n${stringToInject}\n${AFTER_INJECTION}`;
 };
 
+// A dev server has no chunks, so only the static contents can be served, not the per-chunk functions.
+export const getContentToServe = (
+    contentsToInject: ContentToInject[],
+    position: InjectPosition.BEFORE | InjectPosition.AFTER,
+) => {
+    const staticContents = contentsToInject.filter(({ value }) => !isFunction(value));
+    return getContentToInject(staticContents, position);
+};
+
 export const resolveWithFallback = async (
     item: ToInjectItem,
     log: Logger,

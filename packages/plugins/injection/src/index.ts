@@ -2,7 +2,7 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
-import { INJECTED_FILE_RX } from '@dd/core/constants';
+import { INJECTED_FILE, INJECTED_FILE_RX } from '@dd/core/constants';
 import { isXpack } from '@dd/core/helpers/bundlers';
 import {
     InjectPosition,
@@ -14,12 +14,27 @@ import {
 
 import { PLUGIN_NAME } from './constants';
 import { getEsbuildPlugin } from './esbuild';
-import { prepareInjections, getContentToInject, hasBeforeAfterInjection } from './helpers';
+import {
+    prepareInjections,
+    getContentToInject,
+    getContentToServe,
+    hasBeforeAfterInjection,
+} from './helpers';
 import { getRollupPlugin } from './rollup';
 import type { ContentsToInject } from './types';
 import { getXpackPlugin } from './xpack';
 
 export { PLUGIN_NAME } from './constants';
+
+// They contain "INJECTED_FILE" so they get flagged by isInjectionFile().
+const BEFORE_INJECTED_FILE = `${INJECTED_FILE}-before`;
+const AFTER_INJECTED_FILE = `${INJECTED_FILE}-after`;
+
+const getScriptTag = (id: string, injectTo: 'head-prepend' | 'body') => ({
+    tag: 'script',
+    attrs: { type: 'module', src: `/@id/${id}` },
+    injectTo,
+});
 
 export const getInjectionPlugins: GetInternalPlugins = (arg: GetPluginsArg) => {
     const { bundler, context } = arg;
@@ -34,6 +49,9 @@ export const getInjectionPlugins: GetInternalPlugins = (arg: GetPluginsArg) => {
         injections.push(item);
     };
 
+    const rollupPlugin = getRollupPlugin(log, contentsToInject);
+    const rollupLoad = typeof rollupPlugin?.load === 'function' ? rollupPlugin.load : undefined;
+
     const plugin: PluginOptions = {
         name: PLUGIN_NAME,
         enforce: 'post',
@@ -43,33 +61,39 @@ export const getInjectionPlugins: GetInternalPlugins = (arg: GetPluginsArg) => {
         esbuild: getEsbuildPlugin(log, context, contentsToInject),
         webpack: getXpackPlugin(bundler, log, context, injections, contentsToInject),
         rspack: getXpackPlugin(bundler, log, context, injections, contentsToInject),
-        rollup: getRollupPlugin(log, contentsToInject),
+        rollup: rollupPlugin,
         vite: {
-            ...(getRollupPlugin(log, contentsToInject) as PluginOptions['vite']),
+            ...(rollupPlugin as PluginOptions['vite']),
             enforce: 'pre',
+            load(id) {
+                if (id.includes(BEFORE_INJECTED_FILE)) {
+                    return getContentToServe(contentsToInject, InjectPosition.BEFORE);
+                }
+                if (id.includes(AFTER_INJECTED_FILE)) {
+                    return getContentToServe(contentsToInject, InjectPosition.AFTER);
+                }
+                return rollupLoad?.call(this, id);
+            },
             transformIndexHtml: {
                 order: 'pre',
-                handler() {
+                handler(_html, ctx) {
                     // For Vite, we inject MIDDLE content by adding a script tag
-                    // that references the virtual injected file
-                    const middleContent = getContentToInject(
-                        contentsToInject,
-                        InjectPosition.MIDDLE,
-                    );
-                    if (middleContent) {
-                        // Return a tag descriptor instead of modifying HTML directly
-                        return [
-                            {
-                                tag: 'script',
-                                attrs: {
-                                    type: 'module',
-                                    src: `/@id/__datadog-helper-file`,
-                                },
-                                injectTo: 'head-prepend',
-                            },
-                        ];
+                    // that references the virtual injected file.
+                    const tags = [];
+                    if (getContentToInject(contentsToInject, InjectPosition.MIDDLE)) {
+                        tags.push(getScriptTag(INJECTED_FILE, 'head-prepend'));
                     }
-                    return [];
+                    // `vite serve` renders no chunks, so `renderChunk` can't inject
+                    // BEFORE and AFTER. Add them to the HTML, around everything else.
+                    if (ctx.server) {
+                        if (getContentToServe(contentsToInject, InjectPosition.BEFORE)) {
+                            tags.unshift(getScriptTag(BEFORE_INJECTED_FILE, 'head-prepend'));
+                        }
+                        if (getContentToServe(contentsToInject, InjectPosition.AFTER)) {
+                            tags.push(getScriptTag(AFTER_INJECTED_FILE, 'body'));
+                        }
+                    }
+                    return tags;
                 },
             },
         },
