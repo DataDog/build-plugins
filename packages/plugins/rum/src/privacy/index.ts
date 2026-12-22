@@ -85,20 +85,17 @@ export const getPrivacyPlugin = (
             const map = serializeInputSourceMap(rawMap);
             const result = instrument({ id, code, map }, transformOptions);
             if (result.privacyDictionarySize === 0) {
-                return {
-                    // This should be the same as the result from js-instrumentation-wasm
-                    // returning the original code only to make it explicit for debugging purposes
-                    code,
-                };
+                // No literals: leave the module untouched. `null` is the explicit no-op;
+                // `{ code }` without a map would make Rollup and Vite builds drop this
+                // module's sourcemap mappings.
+                return null;
             }
             dictionaryEntryCount += result.privacyDictionarySize;
             fileCount++;
             return result;
         } catch (e) {
             log.error(`Instrumentation Error: ${e}`, { forward: true });
-            return {
-                code,
-            };
+            return null;
         }
     };
 
@@ -126,7 +123,7 @@ export const getPrivacyPlugin = (
                     .run({ id, code, map: rawMap })
                     .then((result) => {
                         if (result.unchanged) {
-                            return { code };
+                            return null;
                         }
                         dictionaryEntryCount += result.privacyDictionarySize;
                         fileCount++;
@@ -137,7 +134,7 @@ export const getPrivacyPlugin = (
                     })
                     .catch((e) => {
                         if (e instanceof WorkerTerminatedError) {
-                            return { code };
+                            return null;
                         }
                         if (e instanceof WorkerStartupError) {
                             if (!hasLoggedWorkerFallback) {
@@ -149,7 +146,7 @@ export const getPrivacyPlugin = (
                             return runInline(id, code, rawMap);
                         }
                         log.error(`Instrumentation Error: ${e}`, { forward: true });
-                        return { code };
+                        return null;
                     });
             },
         },
