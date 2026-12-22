@@ -1,340 +1,129 @@
 # Contributing to Live Debugger <!-- #omit in toc -->
 
-Developer notes for the Live Debugger plugin.
+Developer notes for the Live Debugger plugin. See the [root contributor guide](../../../CONTRIBUTING.md) for repo setup, formatting, and releases.
 
 ## Table of content <!-- #omit in toc -->
 
 <!-- #toc -->
--   [Development workflow](#development-workflow)
+-   [Development](#development)
+-   [Hook contract](#hook-contract)
 -   [Function IDs](#function-ids)
 -   [Symbols](#symbols)
 -   [Consumer build canary](#consumer-build-canary)
-    -   [Fresh checkouts and CI](#fresh-checkouts-and-ci)
-    -   [Excalidraw target](#excalidraw-target)
-    -   [Mastodon target](#mastodon-target)
 -   [Runtime benchmark](#runtime-benchmark)
-    -   [Running it](#running-it)
     -   [What it measures](#what-it-measures)
-    -   [How to interpret the results](#how-to-interpret-the-results)
-    -   [Methodology](#methodology)
-    -   [Caveats](#caveats)
+    -   [Interpreting results](#interpreting-results)
 <!-- #toc -->
 
-## Development workflow
+## Development
 
-Use the [root contributor guide](../../../CONTRIBUTING.md) for repository setup, formatting, and release process. This page covers the Live Debugger-specific checks that are easy to miss when changing the plugin.
-
-Run the focused unit suite while iterating:
+Run the unit tests and package typecheck while iterating:
 
 ```bash
 yarn test:unit packages/plugins/live-debugger
-```
-
-Run the package typecheck when changing exported types, option handling, or transform internals:
-
-```bash
 yarn workspace @dd/live-debugger-plugin typecheck
 ```
 
-When changing instrumentation output, add or update cases in [`src/transform/index.test.ts`](./src/transform/index.test.ts). If the generated before/after shape changes in a way users or reviewers should understand, update [`EXAMPLES.md`](./EXAMPLES.md) alongside the tests.
+A few invariants to keep in mind when changing the transform:
 
-Changes that affect source positions, injected wrappers, return rewriting, or error handling should preserve source maps. Cover those cases in [`src/sourcemap.integration.test.ts`](./src/sourcemap.integration.test.ts).
+-   **Lazy peer dependencies**: Babel packages and `magic-string` are optional peer dependencies. Keep them lazy-loaded so consumers who don't use Live Debugger don't need them installed.
+-   **Source maps**: Changes to wrappers, returns, or error handling should preserve source maps (see [`src/sourcemap.integration.test.ts`](./src/sourcemap.integration.test.ts)).
+-   **Dormant path and RUM privacy**: Keep `$dd` and `$dc` lookups as identifier property accesses guarded by `globalThis.$dd` / `globalThis.$dc` (`globalThis.$dd?.<id>?.(...)` on ES2020+ targets, falling back to `globalThis.$dd && $dd.<id>` on older targets). Function IDs are valid JS identifiers with zero string literals, so RUM privacy leaves them untouched without needing call-argument exclusions.
+-   **Symbol scan markers**: Every instrumented function must have one `globalThis.$dd?.<id>` (or `globalThis.$dd && $dd.<id>`) lookup at the start and one `catch(e){...$ddt(e` (or `globalThis.$dc?.<id>?.(` / `globalThis.$dc && $dc.<id> && $dc.<id>(`) call at the end, anchored to the body's braces.
 
-The Babel packages and `magic-string` are optional peer dependencies for consumers. Keep the transform dependencies lazy-loaded and preserve the user-facing missing-dependency error path. Update [`src/transform/lazy-deps.test.ts`](./src/transform/lazy-deps.test.ts) when touching dependency loading.
+## Hook contract
 
-Generated code should keep the dormant runtime path small: call `$dd_probes(functionId)` first, and only call `$dd_entry`, `$dd_return`, or `$dd_throw` when a probe is active. Keep the `globalThis.$dd_probes !== void 0` guard before that call: nothing defines `$dd_probes` until the SDK initializes, and never in global scopes without the SDK. Don't turn it into a `typeof` check: minifiers rewrite `typeof x !== 'undefined'` into a relational comparison such as `"u">typeof x`, which costs 5–9 ns per call in every major engine once the SDK is loaded. Generated code must not add string literals besides the function ID: RUM privacy would move them into the module's dictionary, which instrumented functions would then read before the module has run. Keep `$dd_probes` a bare identifier call, because RUM privacy only leaves the function ID inline for that form.
+The generated code calls these runtime globals provided by the Browser Debugger SDK:
 
-When adding or changing `liveDebugger` configuration, update [`src/types.ts`](./src/types.ts), [`src/validate.ts`](./src/validate.ts), [`src/validate.test.ts`](./src/validate.test.ts), and the consumer-facing [`README.md`](./README.md).
+```js
+// Registry of active entry factories (`undefined` when no probes are active)
+globalThis.$dd?.<functionId>?.(args?, self?) // -> handle | undefined
+
+// Per-invocation callable return handle, with a throw method attached
+handle(value?, frame?, self?) // -> value
+handle.$ddt(error, args?, self?)
+
+// Replaces handle.$ddt when exceptionReplay is enabled (Proxy mapping functionId -> catch handler)
+globalThis.$dc?.<functionId>?.(error, handle, args?, self?)
+```
+
+Optional trailing arguments are omitted when unused, or passed as `0` when a later argument is present (`0` is a falsy placeholder for `args` or `frame`; `value` and `self` are never falsy-coerced). `handle(...)` combines in-scope locals and reassigned parameters into one `frame` object, which the SDK partitions using the entry argument keys. `handle(...)` and `handle.$ddt(...)` omit `self` and reassigned parameters unless they may have changed (reassigned parameters, `arguments`/`eval`, or the `$dd_t` receiver alias in derived constructors). Changing hook signatures is a breaking change that must be released together with the Browser Debugger SDK.
 
 ## Function IDs
 
-Every instrumented function passes its ID to `$dd_probes`. Outside the plugin, IDs are opaque: Datadog stores them with the symbols and the Browser Debugger SDK matches probes on them, so the format can change here alone. [`src/transform/functionId.ts`](./src/transform/functionId.ts) generates them during the transform's traversal, and [`EXAMPLES.md`](./EXAMPLES.md#function-ids) describes the format.
+Every instrumented function gets an opaque 12-character JS identifier derived from SHA-256 of a readable ID (`<repo-relative-path>;<qualified-name>`, with `#<n>` for duplicates in the same file): first character in `[A-Za-z]`, remaining 11 in `[A-Za-z0-9_]`. Internally, the first 5 characters are hashed from the repository-relative module path (bytes `0..9`) and the remaining 7 characters from the full readable ID (bytes `10..23`), so functions in the same module share a 5-character prefix that compresses well in bundled chunks (~71.5 bits across files, ~41.8 bits within a file). See [`src/transform/functionId.ts`](./src/transform/functionId.ts).
 
-- The path part is computed once per module by [`getFunctionIdPath`](./src/paths.ts): the query string is removed, Yarn PnP virtual folders are resolved, and the path is made relative to the git repository root, or to the build root outside a repository. Symlinks are only resolved for files outside the root, so most modules don't touch the file system.
-- The name part has no line numbers, so a function keeps its ID when the code around it changes. Duplicate qualified names get a `#<n>` suffix in traversal order. The suffix is assigned before any skip check, so `namedOnly`, `functionTypes`, and skip comments don't change the IDs of other functions.
-- A function's suffix changes when a function with the same qualified name is added before it. That's accepted, like a move.
-- Names come from the code the plugin transforms, which earlier loaders may have compiled, not from the original source. Original names would need the input source map, which only webpack and Rspack provide, and decoding it for every module would cost build time.
-- IDs are only unique within a module. Modules of the same file, such as a file imported with different queries, can share IDs.
-
-Keep the generation O(functions) per module, with no extra parsing and no per-function file system calls.
+Outside the plugin, IDs are opaque and mapped back to files and names via the uploaded symbols. Changing the hash or readable ID format changes every function's ID across builds.
 
 ## Symbols
 
-The plugin collects the symbols of the instrumented functions that ship in a build and uploads them to Datadog's Symbol Database. Each function has its ID, a display name, the path relative to the git repository root, and the original line range. The code lives in [`src/symbol-table`](./src/symbol-table).
+After a production build, [`src/symbol-table`](./src/symbol-table) scans emitted JS chunks for `$dd.<id>` and `.$ddt`/`$dc.<id>` pairs, resolves line ranges from final source maps, restores file paths and display names from bundler-cached readable IDs, and uploads them to Datadog's Symbol Database. Errors log warnings and never fail the build.
 
-The upload is on by default, and the README lists [what it needs](./README.md#symbol-upload). When it can't happen, the symbols aren't collected either, so the build does no extra work. To inspect the symbols, set `DD_LIVE_DEBUGGER_SYMBOLS_PATH` to a file path: the plugin then also writes them there, in the format of the upload's file part.
+To inspect the generated symbols locally without waiting on an upload:
 
 ```bash
 DD_LIVE_DEBUGGER_SYMBOLS_PATH=/tmp/live-debugger-symbols.json yarn build
 ```
 
-The dump is never written inside the bundler's output directory, and neither collecting nor uploading the symbols ever fails the build: problems are logged as warnings.
-
-How it works:
-
-- After a one-off build, outside watch mode and dev servers, the plugin scans the text of every emitted JavaScript chunk, without parsing it. It doesn't use the transform hook, which doesn't run for modules restored from a persistent cache and doesn't know which functions tree-shaking removes.
-- Every instrumented function has exactly one `$dd_probes('<id>')` call at the start of its body and one `$dd_throw(` call at its end. The scan pairs them like brackets, which also gives each function's parent.
-- The transform anchors the `$dd_probes` call to the original body's opening brace, which gives the start line through the chunk's final source map. The end line is the last mapped position up to the `$dd_throw` call: for block bodies that's the closing brace. The code appended after an arrow function's expression body has no mapping, and minifiers leave some tokens unmapped, so the closest mapped token before it is used instead.
-- The path and display name come from the function ID, whose path the transform already made relative to the git root. Without a git repository, no symbols are collected.
-- Each chunk's debug ID is read from the runtime bootstrap, when debug IDs are enabled, to record which chunks contain each file.
-
-When changing instrumentation output, keep exactly one `$dd_probes` call at the start and one `$dd_throw` call at the end of every instrumented function, anchored to the body's braces. [`src/symbolTable.integration.test.ts`](./src/symbolTable.integration.test.ts) checks the symbols on every bundler.
-
-Known limitations:
-
-- esbuild doesn't tell plugins whether it's watching, so its rebuilds always regenerate the table.
-- In minified builds, the end line of an arrow function's expression body is the last line the minifier keeps mapped, which can be before the real end.
-- Helpers that compilers inject, such as `_define_property`, have no original source, so they have no line range.
-- On webpack and Rspack, files that reach the plugin without a source map from an earlier loader get shifted line numbers.
-
 ## Consumer build canary
 
-Canary targets build real consumer projects with local Datadog build plugins.
-Each target defines its own build phases, package-linking strategy, output
-locations, and validation checks.
-
-To see the currently registered targets and the available command options, run:
+Canary targets build real consumer projects (`excalidraw`, `mastodon` and `chatwoot` with Vite, `xterm` with esbuild, `phpmyadmin` with webpack) across three variants — `control` (disabled), `all-functions` (defaults), and `named-only` (`namedOnly: true`) — to catch bundler regressions and track build time and bundle size. Implementation lives in [`packages/tools/src/commands/canary/`](../../tools/src/commands/canary).
 
 ```bash
+# List targets and options
 yarn cli canary --help
+
+# Run against a local checkout (defaults to ../<target>)
+yarn cli canary <target> [--install] [--phase <phase>] [--root /path/to/checkout]
+
+# Also measure page loads in headless Chrome (for targets with a runtime spec)
+yarn cli canary excalidraw --runtime
 ```
 
-Run every phase defined by a target with:
-
-```bash
-yarn cli canary <target>
-```
-
-Install the dependencies of both repositories first, or pass `--install` to
-install the target's. A target may refuse to run when either checkout already
-has a local package-link setup, so it cannot overwrite an existing development
-environment.
-
-Each phase builds three variants:
-
-- `control`: Live Debugger disabled;
-- `all-functions`: Live Debugger with its default options, which instrument
-  anonymous functions such as inline callbacks too;
-- `named-only`: Live Debugger with
-  [`namedOnly: true`](./README.md#livedebuggernamedonly), which skips anonymous
-  functions.
-
-Only Live Debugger settings change between a target's builds. To select one
-target-defined phase or use a non-default checkout, run:
-
-```bash
-yarn cli canary <target> --phase <phase> --root /path/to/checkout
-```
-
-For each phase, the result reports:
-
-- wall-clock build duration, excluding the separate syntax-validation pass;
-- total raw bytes across all emitted JavaScript files;
-- total gzip bytes when each emitted JavaScript file is compressed separately;
-- absolute and percentage differences between control and each instrumented
-  variant.
-
-Build order is permuted across runs to reduce systematic warm-cache bias. A
-single duration difference is still noisy and should be interpreted as part of
-a trend, not as a hard regression threshold.
-
-The command writes a versioned JSON report to a timestamped temporary file and
-prints its path. Use `--report /path/to/report.json` to choose an artifact path.
-Generated assets are retained at target-defined locations for diagnosis.
-Temporary package links and package export changes are reverted even when a
-build fails.
-
-The report records each repository's HEAD commit and whether its worktree was
-dirty when the run started. The canary fails when a build or validation command
-exits unsuccessfully, no JavaScript is emitted, emitted JavaScript does not
-parse, the instrumented output lacks Live Debugger markers, or the plugin
-reports an instrumentation or source-map error.
-
-A failed run records where it failed and who most likely needs to act on it:
-
--   `stage` names the step, for example `setup` or
-    `phase:app:all-functions:build`. A variant's steps are `build`, `output`
-    (the build log checks), `artifacts` and `validate`.
--   `failureKind` is `plugin` when the control build passed but an instrumented
-    build failed, so Live Debugger is the suspect. It is `target` when the
-    target, its install, the canary setup or its control build failed, so Live
-    Debugger wasn't evaluated, and `interrupted` when the run was stopped. When
-    an instrumented build fails before control has run, the canary still builds
-    control to tell the two apart.
-
-### Fresh checkouts and CI
-
-Each target declares its GitHub repository and the branch it tracks.
-`canary-checkout` fetches only the tip commit of that branch into an empty
-directory, then resolves the toolchain the checkout declares:
+For fresh checkouts or CI, fetch the target and resolve its Node/package-manager toolchain first:
 
 ```bash
 yarn cli canary-checkout <target> --root /tmp/canary-target --artifacts-dir /tmp/canary-artifacts
-```
-
--   `--ref <branch-or-sha>` checks out something else. While upstream is broken,
-    a target can temporarily pin a commit with `repository.pin`, whose reason
-    links the tracking issue. `--ref` still overrides the pin.
--   Set `GH_TOKEN` to read a private repository. Git receives the token through
-    environment variables, so it doesn't appear in command lines or logs.
--   `--existing` uses the checkout already in `--root` instead of fetching one,
-    and only resolves its commit and toolchain. CI uses it for private targets:
-    a job fetches them itself, so build-plugins code never holds their token.
--   The Node.js version comes from the checkout's `.nvmrc`, `.node-version` or
-    `volta.node`, then from the target's `nodeVersion`. Aliases such as
-    `lts/*` and partial versions resolve against
-    `https://nodejs.org/dist/index.json`; set `CANARY_NODE_DIST_URL` to use a
-    mirror. The package manager comes from `packageManager`.
--   The result is printed and, with `--artifacts-dir`, written to
-    `toolchain.env` for the CI job to install.
-
-Then run the canary on that checkout:
-
-```bash
 yarn cli canary <target> --root /tmp/canary-target --install --no-cleanup --artifacts-dir /tmp/canary-artifacts
 ```
 
-`--install` installs the target's dependencies first and retries network
-failures twice. `--no-cleanup` leaves the checkout's changes in place, which is
-only appropriate for a disposable checkout. `--artifacts-dir` writes the report
-to `report.json` and each command's output to a numbered file in
-`logs/canary/`, next to `canary-checkout`'s `logs/checkout/`.
+`canary-checkout` follows the first parents of the target's branch back to the newest commit that is at least 3 days old, so a merged branch counts from its merge commit. Datadog's npm mirror holds new package versions back, and a commit can only pin versions npm had published when it was made, so the mirror serves every version an older commit pins. A temporary pin or `--ref` is checked out as is: pass the branch with `--ref` for its tip.
 
-When either command fails with `--artifacts-dir`, it also writes
-`slack-message.txt`: the failure kind, stage, error, commits and, in GitLab,
-links to the job and pipeline. The CI notify job posts it as is.
+Each run writes a JSON report (customizable via `--report` or `--artifacts-dir`) and classifies failures as `plugin` (control passed, instrumented failed), `target` (target setup or control failed), or `registry` (npm mirror holdback on newly published packages, exits `75`).
 
-### Excalidraw target
-
-The `excalidraw` target builds the public
-[Excalidraw](https://github.com/excalidraw/excalidraw) app (`excalidraw-app`)
-with Vite. By default it expects a checkout next to this repository, with its
-dependencies installed. Excalidraw pins Yarn 1 through its `packageManager`
-field, so `yarn` must honor that field in its checkout, for example through
-Corepack:
-
-```bash
-git clone https://github.com/excalidraw/excalidraw.git ../excalidraw
-(cd ../excalidraw && yarn install --frozen-lockfile)
-yarn cli canary excalidraw
-```
-
-Setup packs `@datadog/vite-plugin`, installs the tarball and the Live Debugger
-Babel peer dependencies into the checkout, and generates
-`excalidraw-app/vite.config.live-debugger-canary.mjs`, which wraps the app's
-Vite config. Instrumentation pushes the app's main chunk past its service-worker
-precache limit, so setup also downgrades that `vite-plugin-pwa` error to a
-warning in every variant. Cleanup restores `package.json`, `yarn.lock`, and the
-Vite config, then reinstalls the checkout's dependencies. Builds are written to
-`excalidraw-app/build/live-debugger-canary/`.
-
-### Mastodon target
-
-The `mastodon` target builds the web frontend of the public
-[Mastodon](https://github.com/mastodon/mastodon) server with Vite 8, which
-bundles with Rolldown. Building the frontend needs Node.js and Yarn only, not
-Ruby. By default the target expects a checkout next to this repository, with its
-dependencies installed. Mastodon pins Yarn 4 through its `packageManager` field,
-so `yarn` must honor that field in its checkout:
-
-```bash
-git clone --depth 1 https://github.com/mastodon/mastodon.git ../mastodon
-(cd ../mastodon && yarn install --immutable)
-yarn cli canary mastodon
-```
-
-Setup packs `@datadog/vite-plugin`, installs the tarball and the Live Debugger
-Babel peer dependencies into the checkout, and generates
-`vite.config.live-debugger-canary.mjs`, which wraps Mastodon's unmodified Vite
-config. Cleanup restores `package.json` and `yarn.lock`, then reinstalls the
-checkout's dependencies. Every variant is a production build, written to
-`build/live-debugger-canary/`.
+An instrumented build fails the canary unless it reports instrumentation, writes symbols that list functions, and logs no Live Debugger warning that the canary doesn't expect, such as one about functions left out of the symbols. Its build time includes generating the symbols. `mastodon` builds with [`exceptionReplay`](./README.md#livedebuggerexceptionreplay) enabled, and `excalidraw` and `chatwoot` keep the default, so the canary also checks which exception hook the instrumented functions call.
 
 ## Runtime benchmark
 
-The opt-in browser benchmark measures the dormant runtime overhead added by Live Debugger instrumentation. It compares instrumented code against equivalent uninstrumented code, back-to-back in the same browser session, with the real Browser Debugger SDK loaded but dormant (no active probes).
-
-### Running it
-
-Run it locally with:
+The opt-in Playwright benchmark measures dormant runtime overhead with the real Browser Debugger SDK loaded and no active probes:
 
 ```bash
 yarn workspace @dd/tests bench:live-debugger:runtime
-```
-
-For a faster loop, pass a browser project:
-
-```bash
 yarn workspace @dd/tests bench:live-debugger:runtime --project chrome
 ```
 
-The terminal output prints one row per browser and workload (`Tiny`, `Hot`). Browser projects run serially to reduce CPU contention. The benchmark uses one fixed bundler so the report focuses on runtime overhead, not on bundler-to-bundler differences.
-
 ### What it measures
 
-In this benchmark, a **workload** is a small, repeatable piece of JavaScript chosen to exercise a particular runtime shape. It is not a complete application or a traffic profile. The harness repeats the code enough times to measure it reliably, then reports the result per instrumented function call. `Tiny` and `Hot` describe how the code is used, not the size of the application.
+Each workload runs three variants back-to-back in the same browser session:
 
-Each sample measures three variants:
+-   **baseline**: uninstrumented code.
+-   **control**: the same uninstrumented code timed a second time (`control - baseline` is an A/A noise check).
+-   **instrumented**: Live Debugger-instrumented code with the dormant SDK loaded. Overhead is estimated from `instrumented - control`.
 
-- **baseline**: the uninstrumented workload.
-- **control**: the same baseline function measured a second time. This is an A/A diagnostic for timing noise in the benchmark apparatus.
-- **instrumented**: the same workload after Live Debugger instrumentation, with the real Browser Debugger SDK loaded but dormant (no active probes).
+There are three synthetic workloads representing different call shapes:
 
-The reporter estimates overhead from `instrumented - control`. That direct paired difference avoids the old correlated-interval comparison against the shared baseline sample. The `control - baseline` result is still shown as the A/A diagnostic; it should be centered around zero if the browser session is quiet enough to trust.
+-   **Tiny**: a single minimal instrumented call. Shows the measurement floor and minimum dormant overhead.
+-   **Hot**: an uninstrumented loop calling a small instrumented kernel. Captures hot-path cost and optimizer disruption (such as lost inlining).
+-   **Throw**: an instrumented function that throws on every call. Captures the cost of exceptions passing through a dormant `catch` wrapper (hundreds to thousands of nanoseconds per throw, shown in its own table).
 
-There are two workloads because one number cannot describe every runtime shape:
+These are controlled reference points, not predictions of whole-app slowdown.
 
-- **Tiny** calls one very small instrumented function. It is the best row for answering: "what is the smallest cost we can measure for one dormant instrumented call?" Since the function does almost no work, its baseline time is tiny too. That means a small nanosecond cost can look like a large percentage.
-- **Hot** runs an uninstrumented loop that calls a small instrumented kernel many times. It is the best row for answering: "what happens when an instrumented function sits on a hot path?" This row includes the cost of the dormant hooks and any optimizer disruption from the instrumented function shape, such as losing an inlining opportunity.
-
-Read them together. `Tiny` shows the minimum cost and the measurement floor. `Hot` shows the repeated-call hot-path cost. If `Hot` is higher than `Tiny` in nanoseconds per call, the gap is the extra cost from the hot-path shape in this benchmark. If `Tiny` is higher in percentage, that usually means the denominator is much smaller, not that `Tiny` has a larger absolute cost.
-
-Real applications contain a mixture of these shapes. An instrumented function called occasionally is closer to the concern measured by `Tiny`; a small helper called repeatedly from a rendering, event-processing, or data-processing loop is closer to `Hot`. An application itself is therefore not "Tiny" or "Hot." These rows are controlled reference points, not predictions of whole-application slowdown. The real impact also depends on how many instrumented functions run, how often they run, how much useful work surrounds each call, and how the browser optimizes that code. In practice, frequently executed paths deserve the most attention because even a small per-call cost can accumulate there.
-
-### How to interpret the results
+### Interpreting results
 
 Start with three columns:
 
-- **per-call overhead upper**: the headline number. It is the conservative upper bound for dormant overhead per instrumented function call, reported in nanoseconds.
-- **quality**: whether the row is safe to read. `clean` means use the row, `caution` means it is usable but worth rerunning if the number matters, and `unreliable` means rerun before drawing conclusions.
-- **overhead upper**: the same result as a workload-level percentage. Use this as context, not as the main comparison between `Tiny` and `Hot`.
+-   **per-call overhead upper**: conservative upper bound in nanoseconds per instrumented call. Use this as the headline metric when comparing workloads.
+-   **quality**: `clean` (safe to use), `caution` (usable, worth rerunning if important), or `unreliable` (rerun before trusting). Diagnostic columns (**95% CI**, **A/A diag**, **Block CI** / **acf(1)**, **Samples**) explain why a row was flagged.
+-   **overhead upper**: workload-level percentage. Useful as context, not for comparing `Tiny` vs `Hot` — `Tiny` does almost no baseline work, so a tiny nanosecond cost can look like a large percentage.
 
-Prefer the nanosecond number when comparing workloads. It puts `Tiny` and `Hot` on the same per-call scale. The percentage can look inverted because it divides by the workload's baseline time. `Tiny` does almost no work, so a small absolute cost can become a large percentage. `Hot` does more baseline work, so a larger absolute cost can still be a smaller percentage.
-
-Example: if `Tiny` reports `<= 1.5 ns` and `Hot` reports `<= 5.0 ns`, the benchmark is saying the hot-path shape costs more per instrumented call. If those same rows report `Tiny <= 40%` and `Hot <= 5%`, that does not contradict the nanosecond result. It only means `Tiny` started from a much smaller baseline.
-
-The other diagnostic columns explain why a row got its `quality` verdict:
-
-- **95% CI**: the signed estimate range for `instrumented - control`. If it sits near zero, the overhead was too small to resolve clearly.
-- **A/A diag**: `control - baseline`. This is the benchmark checking itself by timing the baseline code twice. A small value is fine; a value as large as the measured effect means the browser session was noisy.
-- **Block CI** and **acf(1)**: checks for timing drift across samples. If the block interval tells the same story as the main interval, the row is usually fine even when `acf(1)` is non-zero.
-- **Samples**: how many samples were recorded, plus trimming and outlier diagnostics. A few outliers are expected in browser timing. The row only becomes suspect when one side has enough outliers to survive the 20% trim.
-
-The benchmark treats tiny "speed-ups" as measurement noise. Instrumentation only adds work, but separate baseline and instrumented bundles can land in slightly different code layouts. Below about `0.5 ns/call`, that layout noise is roughly the same size as the effect being measured, so the row is reported as clean but unresolved rather than as a real speed-up.
-
-### Methodology
-
-The benchmark tries to make each browser comparison fair and repeatable:
-
-- It serves the page with cross-origin isolation headers so `performance.now()` has better precision.
-- It warms up each workload before measuring, then calibrates the batch size, then warms up again with the calibrated size.
-- It calibrates against the slowest variant. This keeps the slow instrumented batches from becoming much longer than the baseline batches, which would make the run more vulnerable to JIT warm-up or thermal drift.
-- It grows the batch size proportionally toward the target, with a small margin to limit calibration overshoot.
-- It records `baseline`, `control`, and `instrumented` back-to-back in rotating forward/reverse order. That keeps each variant from always running first, middle, or last.
-- It rounds the sample count to a full counterbalancing period, `2 * variantCount`, so every timing position is represented evenly.
-
-The reported point estimate is a trimmed mean of `instrumented - control`: the benchmark drops the noisiest 20% on each side and averages the middle. Confidence intervals are bootstrapped from the same paired samples. The percentage column uses the same paired data, but divides by the baseline workload time.
-
-The benchmark uses the real published Browser Debugger SDK, loaded in a dormant state with no active probes, so the measured runtime path matches what ships.
-
-The code uses more specific statistical machinery than this section describes, but the practical rule is simple: trust `clean` rows, rerun `unreliable` rows, and compare `Tiny` and `Hot` primarily on `per-call overhead upper`.
-
-### Caveats
-
-Do not compare absolute timings across unrelated machines. Treat the report as a back-to-back comparison from one browser session.
-
-The benchmark builds separate baseline and instrumented bundles. That is necessary for the comparison, but it also means the browser may lay out or optimize the two bundles slightly differently. The A/A diagnostic can catch noise in the baseline path, but it cannot see every instrumented-bundle-specific effect. This is why `Tiny` and `Hot` should be read as a bracket rather than as one universal overhead number.
-
-`Tiny` is close to the measurement floor on fast engines. A tiny negative result, especially below about `0.5 ns/call`, should be read as "too small to resolve", not as instrumentation making code faster.
-
-Browser timings can be spiky or coarsely quantized. The trimmed mean handles ordinary spikes, and the `outliers` reason appears only when the spike pattern is large enough to threaten the estimate. If a row says `unreliable (outliers)`, rerun before trusting it.
+Compare variants only within the same browser session, not across machines. Results below ~`0.5 ns/call` (including slight negatives) are within bundle code-layout noise and mean the overhead is too small to resolve.

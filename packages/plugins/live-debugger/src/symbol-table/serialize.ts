@@ -16,6 +16,7 @@ export type SymDbScope = {
     end_line?: number;
     language_specifics?: {
         function_id?: string;
+        instrumented?: boolean;
         chunk_debug_ids?: string[];
     };
     scopes?: SymDbScope[];
@@ -43,8 +44,10 @@ const compareStrings = (a: string, b: string) => (a < b ? -1 : Number(a > b));
 // Source order, so enclosing functions come before the functions they contain.
 const compareEntries = (a: SymbolTableEntry, b: SymbolTableEntry) =>
     comparePositions(a.start, b.start) ||
-    compareStrings(a.functionId, b.functionId) ||
-    comparePositions(a.end, b.end);
+    compareStrings(a.functionId ?? '', b.functionId ?? '') ||
+    compareStrings(a.name, b.name) ||
+    comparePositions(a.end, b.end) ||
+    compareStrings(a.key, b.key);
 
 const toFunctionScope = (
     entry: SymbolTableEntry,
@@ -62,7 +65,16 @@ const toFunctionScope = (
         scope.end_line = entry.end.line;
     }
 
-    scope.language_specifics = { function_id: entry.functionId };
+    if (entry.instrumented && entry.functionId !== undefined) {
+        scope.language_specifics = {
+            function_id: entry.functionId,
+            instrumented: true,
+        };
+    } else {
+        scope.language_specifics = {
+            instrumented: false,
+        };
+    }
 
     if (children.length > 0) {
         scope.scopes = children.map((child) => toFunctionScope(child, childrenByParentKey));

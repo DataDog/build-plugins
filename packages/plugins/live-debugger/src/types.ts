@@ -17,10 +17,12 @@ export type FileExtensions = string[] | 'all';
 // Which decorator syntax the parser should accept. `legacy` matches
 // TypeScript's `experimentalDecorators` (Angular, NestJS, TypeORM, including
 // parameter decorators); `modern` matches the TC39 Stage 3 proposal
-// (`accessor` fields, decorators before `export`).
+// (decorators after `export`).
 export const VALID_DECORATOR_SYNTAXES = ['legacy', 'modern'] as const;
 
 export type DecoratorSyntax = (typeof VALID_DECORATOR_SYNTAXES)[number];
+
+export type ExportedOnlyOption = boolean | { depth?: number };
 
 export type LiveDebuggerOptions = {
     enable?: boolean;
@@ -30,6 +32,8 @@ export type LiveDebuggerOptions = {
     honorSkipComments?: boolean;
     functionTypes?: FunctionKind[];
     namedOnly?: boolean;
+    minFunctionSize?: number;
+    exportedOnly?: ExportedOnlyOption;
     decorators?: DecoratorSyntax;
     exceptionReplay?: boolean;
 };
@@ -49,6 +53,10 @@ export type LiveDebuggerOptionsWithDefaults = {
     honorSkipComments: boolean;
     functionTypes: FunctionKind[] | undefined;
     namedOnly: boolean;
+    minFunctionSize: number;
+    // Normalized from `exportedOnly`: undefined when disabled, 0 for exported functions only,
+    // or N >= 1 for exported functions plus intra-module reachable functions up to N hops deep.
+    exportedOnlyDepth: number | undefined;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
 };

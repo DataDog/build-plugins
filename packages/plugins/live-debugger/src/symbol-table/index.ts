@@ -7,16 +7,25 @@ import type { BuildReport, GlobalContext, Logger, Output, PluginOptions } from '
 import path from 'path';
 
 import { SYMBOL_TABLE_MAX_PART_BYTES, SYMBOL_TABLE_PATH_ENV } from '../constants';
-import { getRepositoryRoot, isInsideDirectory } from '../paths';
+import { getRepositoryRoot } from '../paths';
+import { getFunctionIdPath, isInsideDirectory } from '../transform/functionIdPath';
+import { parseFunctionId } from '../transform/functionId';
 import type { LiveDebuggerOptionsWithDefaults } from '../types';
 
 import { createBuildModeTracker } from './build-mode';
 import { loadSourceMap, locateFunctions } from './locate';
+import { createReadableIdStore } from './readable-ids';
+import type { CollectCachedModuleSymbols, ReadableIdStore } from './readable-ids';
 import { readChunkDebugId, scanChunk } from './scan';
 import type { SymbolTablePayload } from './serialize';
 import { serializeSymbolTable } from './serialize';
 import { buildSymbolTable } from './table';
-import type { ChunkFunction, ChunkFunctions, SymbolTable } from './types';
+import type {
+    ChunkFunction,
+    ChunkFunctions,
+    ModuleUninstrumentedFunction,
+    SymbolTable,
+} from './types';
 import { uploadSymbolTable } from './upload';
 
 const LOG_PREFIX = 'Live Debugger symbols';
@@ -25,6 +34,12 @@ const JS_OUTPUT_TYPES = new Set(['js', 'mjs', 'cjs']);
 type GenerateSymbolTableArgs = {
     outputs: Output[];
     buildRoot: string;
+    // The readable ID of each function ID that the build's modules kept.
+    readableIds: ReadonlyMap<string, string>;
+    // Uninstrumented functions collected from the build's modules.
+    uninstrumentedFunctions?: readonly ModuleUninstrumentedFunction[];
+    // Source files already verified as emitted (for bundlers whose `output.inputs` omits them).
+    trustedUninstrumentedFiles?: ReadonlySet<string>;
     log: Logger;
 };
 
@@ -37,16 +52,32 @@ const byFilepath = (a: Output, b: Output) => {
     return a.filepath < b.filepath ? -1 : 1;
 };
 
+// Webpack and Rspack report `module.identifier()` in `output.inputs[].filepath`, such as
+// `javascript/esm|loader1!loader2!/abs/path/file.js?query|layer` or `javascript/auto|/abs/path`.
+const normalizeInputFilepath = (filepath: string): string => {
+    const withoutLoaders = filepath.slice(filepath.lastIndexOf('!') + 1);
+    if (!withoutLoaders.includes('|')) {
+        return withoutLoaders;
+    }
+    const parts = withoutLoaders.split('|');
+    return parts.find((part) => path.isAbsolute(part)) ?? parts[0];
+};
+
 /**
- * List the instrumented functions that ship in the build's output, with their path relative to
- * the repository root and their original line range.
+ * List the functions of the build: instrumented functions found in the emitted chunks, and
+ * uninstrumented functions collected at module granularity from included repo-local modules (so
+ * unused exports inside an included module may still appear with `instrumented: false`), with
+ * their path relative to the repository root, original line range, and instrumentation status.
  */
 export const generateSymbolTable = async ({
     outputs,
     buildRoot,
+    readableIds,
+    uninstrumentedFunctions = [],
+    trustedUninstrumentedFiles,
     log,
 }: GenerateSymbolTableArgs): Promise<SymbolTable | undefined> => {
-    // Outside a git repository, function ID paths are relative to the build root instead.
+    // Outside a git repository, readable ID paths are relative to the build root instead.
     const repositoryRoot = getRepositoryRoot(buildRoot);
     if (!repositoryRoot) {
         log.warn(`Skipping ${LOG_PREFIX}: the build root isn't in a git repository.`);
@@ -57,6 +88,15 @@ export const generateSymbolTable = async ({
     chunkOutputs.sort(byFilepath);
 
     const chunks: ChunkFunctions[] = [];
+    const shippedSourceFiles = new Set<string>();
+    const sourceFileByInputPath = new Map<string, string>();
+    const uninstrumentedSourceFiles = new Set<string>();
+    for (const fn of uninstrumentedFunctions) {
+        const parsed = parseFunctionId(fn.readableId);
+        if (parsed) {
+            uninstrumentedSourceFiles.add(parsed.modulePath);
+        }
+    }
     let chunksWithoutSourceMap = 0;
     let unpairedChunks = 0;
     let chunksWithoutDebugId = 0;
@@ -75,13 +115,60 @@ export const generateSymbolTable = async ({
             functions = locateFunctions(code, scan, traceMap);
             chunksWithoutSourceMap += Number(!traceMap);
             unpairedChunks += Number(!scan.paired);
-            chunksWithoutDebugId += Number(!debugId);
         }
 
-        chunks.push({ filepath: output.filepath, debugId, functions });
+        const chunkSourceFiles: string[] = [];
+        let chunkHasUninstrumented = false;
+        for (const input of output.inputs) {
+            if ('inputs' in input) {
+                continue;
+            }
+            const normalizedPath = normalizeInputFilepath(input.filepath);
+            let sourceFile = sourceFileByInputPath.get(normalizedPath);
+            if (sourceFile === undefined) {
+                sourceFile = getFunctionIdPath(normalizedPath, repositoryRoot);
+                sourceFileByInputPath.set(normalizedPath, sourceFile);
+            }
+            chunkSourceFiles.push(sourceFile);
+            shippedSourceFiles.add(sourceFile);
+            if (uninstrumentedSourceFiles.has(sourceFile)) {
+                chunkHasUninstrumented = true;
+            }
+        }
+
+        if (!debugId && (scan.functions.length > 0 || chunkHasUninstrumented)) {
+            chunksWithoutDebugId += 1;
+        }
+
+        chunks.push({
+            filepath: output.filepath,
+            debugId,
+            functions,
+            sourceFiles: chunkSourceFiles.length > 0 ? chunkSourceFiles : undefined,
+        });
     }
 
-    const { table, outsideModulePaths, invalidFunctionIds } = buildSymbolTable(chunks);
+    // Drop uninstrumented functions from dead, tree-shaken, or child-compilation modules that
+    // never reached any emitted JS chunk.
+    const shippedUninstrumentedFunctions =
+        shippedSourceFiles.size > 0
+            ? uninstrumentedFunctions.filter((fn) => {
+                  const parsed = parseFunctionId(fn.readableId);
+                  if (!parsed) {
+                      return true;
+                  }
+                  return (
+                      shippedSourceFiles.has(parsed.modulePath) ||
+                      Boolean(trustedUninstrumentedFiles?.has(parsed.modulePath))
+                  );
+              })
+            : uninstrumentedFunctions;
+
+    const { table, outsideModulePaths, unnamedFunctionIds, invalidReadableIds } = buildSymbolTable(
+        chunks,
+        readableIds,
+        shippedUninstrumentedFunctions,
+    );
 
     if (chunksWithoutSourceMap > 0) {
         log.warn(
@@ -104,10 +191,15 @@ export const generateSymbolTable = async ({
             `${LOG_PREFIX}: left out the functions of ${outsideModulePaths.size} file(s) outside the git repository, such as "${exampleModulePath}".`,
         );
     }
-    if (invalidFunctionIds.size > 0) {
-        const exampleFunctionId = getFirst(invalidFunctionIds);
+    if (unnamedFunctionIds.size > 0) {
         log.warn(
-            `${LOG_PREFIX}: left out ${invalidFunctionIds.size} function(s) with an unexpected ID, such as "${exampleFunctionId}".`,
+            `${LOG_PREFIX}: left out ${unnamedFunctionIds.size} function(s) whose name the build didn't keep, for instance because a bundler cache dropped it.`,
+        );
+    }
+    if (invalidReadableIds.size > 0) {
+        const exampleReadableId = getFirst(invalidReadableIds);
+        log.warn(
+            `${LOG_PREFIX}: left out ${invalidReadableIds.size} function(s) with an unexpected ID, such as "${exampleReadableId}".`,
         );
     }
 
@@ -168,24 +260,52 @@ export const getUploadSetup = (
     return { settings: { apiKey, site, service, version } };
 };
 
+export type SymbolTablePlugin = {
+    hooks: Partial<PluginOptions>;
+    // Keep a module's readable IDs and uninstrumented functions for the symbol table.
+    keepModuleSymbols: ReadableIdStore['keep'];
+    // Whether non-instrumented repo-local modules should be parsed for uninstrumented symbols
+    // in the current build.
+    shouldCollectUninstrumented: () => boolean;
+    // Whether this plugin instance may collect uninstrumented symbols once build mode is known
+    // (used to build the static native exclude filter before bundler hooks run).
+    mayCollectUninstrumented: () => boolean;
+};
+
 /**
  * Hooks that generate the symbol table after one-off builds and upload it to SymDB. Live Debugger
  * needs the table to create probes, so the upload is on by default. When the table can't be
  * uploaded, it's only generated for the opt-in debug dump, so other builds don't do any extra work.
  * The table never fails the build.
  */
-export const getSymbolTableHooks = (
+export const getSymbolTablePlugin = (
     pluginOptions: LiveDebuggerOptionsWithDefaults,
     context: GlobalContext,
     log: Logger,
-): Partial<PluginOptions> => {
+    // Whether the transform may collect symbols for the module with this ID.
+    mayCollectSymbols: (moduleId: string) => boolean,
+    // Fallback for cached modules built when symbol collection was disabled.
+    collectCachedModuleSymbols?: CollectCachedModuleSymbols,
+): SymbolTablePlugin => {
     const dumpPath = process.env[SYMBOL_TABLE_PATH_ENV];
     const uploadSetup = getUploadSetup(pluginOptions, context);
+    const isTableRequested = 'settings' in uploadSetup || Boolean(dumpPath);
     const buildMode = createBuildModeTracker();
+    // Vite's worker builds have no output of their own: the build they run in emits their code and
+    // uploads their symbols.
+    const isTableBuild = () => buildMode.isOneOffBuild() && !buildMode.isViteWorker();
+    const readableIdStore = createReadableIdStore({
+        bundlerName: context.bundler.name,
+        isTableNeeded: () => isTableBuild() && isTableRequested,
+        isViteWorkerBuild: () => buildMode.isOneOffBuild() && buildMode.isViteWorker(),
+        mayCollectSymbols,
+        collectCachedModuleSymbols,
+    });
 
     const upload = async (
         payload: SymbolTablePayload,
         functionCount: number,
+        instrumentedCount: number,
         settings: UploadSettings,
     ) => {
         // The git plugin collects git data while the build runs.
@@ -213,7 +333,7 @@ export const getSymbolTableHooks = (
                 log,
             );
             log.info(
-                `${LOG_PREFIX}: uploaded ${functionCount} function(s) from ${payload.scopes.length} file(s).`,
+                `${LOG_PREFIX}: uploaded ${functionCount} function(s) (${instrumentedCount} instrumented) from ${payload.scopes.length} file(s).`,
             );
         } catch (error) {
             log.warn(`Could not upload ${LOG_PREFIX}: ${error}`);
@@ -229,10 +349,16 @@ export const getSymbolTableHooks = (
         const timer = log.time('collect symbols');
         let table: SymbolTable | undefined;
         let payload: SymbolTablePayload | undefined;
+        const collectedReadableIds = readableIdStore.getReadableIds();
+        const collectedUninstrumented = readableIdStore.getUninstrumentedFunctions();
+        const trustedUninstrumentedFiles = readableIdStore.getTrustedUninstrumentedFiles();
         try {
             table = await generateSymbolTable({
                 outputs: report.outputs ?? [],
                 buildRoot: context.buildRoot,
+                readableIds: collectedReadableIds,
+                uninstrumentedFunctions: collectedUninstrumented,
+                trustedUninstrumentedFiles,
                 log,
             });
             payload = table && serializeSymbolTable(table, pluginOptions.version);
@@ -255,14 +381,44 @@ export const getSymbolTableHooks = (
         }
 
         if ('settings' in uploadSetup) {
-            await upload(payload, table.entries.length, uploadSetup.settings);
+            const instrumentedEntries = table.entries.filter((entry) => entry.instrumented);
+            await upload(
+                payload,
+                table.entries.length,
+                instrumentedEntries.length,
+                uploadSetup.settings,
+            );
         }
     };
 
-    return {
-        ...buildMode.hooks,
+    const hooks: Partial<PluginOptions> = {
+        esbuild: buildMode.hooks.esbuild,
+        webpack(compiler) {
+            buildMode.hooks.webpack?.(compiler);
+            readableIdStore.hooks.webpack(compiler);
+        },
+        rspack(compiler) {
+            buildMode.hooks.rspack?.(compiler);
+            readableIdStore.hooks.rspack(compiler);
+        },
+        rollup: { ...buildMode.hooks.rollup, ...readableIdStore.hooks.rollup },
+        vite: {
+            ...buildMode.hooks.vite,
+            ...readableIdStore.hooks.vite,
+            configResolved(config) {
+                const buildModeConfigResolved = buildMode.hooks.vite?.configResolved;
+                if (typeof buildModeConfigResolved === 'function') {
+                    buildModeConfigResolved.call(this, config);
+                }
+                const storeConfigResolved = readableIdStore.hooks.vite?.configResolved;
+                if (typeof storeConfigResolved === 'function') {
+                    storeConfigResolved.call(this, config);
+                }
+            },
+        },
         async buildReport(report) {
-            if (!buildMode.isOneOffBuild()) {
+            // A plugin instance that a Vite build shares with its workers also reports their builds.
+            if (!isTableBuild() || !buildMode.hasWrittenOutput()) {
                 return;
             }
 
@@ -281,5 +437,15 @@ export const getSymbolTableHooks = (
             }
             await handling;
         },
+    };
+
+    return {
+        hooks,
+        keepModuleSymbols: readableIdStore.keep,
+        // Vite worker plugins can be configured without upload/dump options while the parent page
+        // build uploads symbols, so one-off worker builds still collect uninstrumented functions.
+        shouldCollectUninstrumented: () =>
+            buildMode.isOneOffBuild() && (isTableRequested || buildMode.isViteWorker()),
+        mayCollectUninstrumented: () => isTableRequested || context.bundler.name === 'vite',
     };
 };

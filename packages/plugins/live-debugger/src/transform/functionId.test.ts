@@ -8,7 +8,14 @@ import type * as t from '@babel/types';
 
 import type { BabelPath } from './babel-path.types';
 import { resolveCjsDefaultExport } from './cjs-interop';
-import { createFunctionIdGenerator, getFunctionName, parseFunctionId } from './functionId';
+import {
+    canBeAncestorReadableId,
+    createFunctionIdGenerator,
+    createFunctionIdHasher,
+    getFunctionName,
+    hashFunctionId,
+    parseFunctionId,
+} from './functionId';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires, global-require
 const babelTypes = require('@babel/types') as typeof import('@babel/types');
@@ -595,5 +602,274 @@ describe('parseFunctionId', () => {
 
     test.each(cases)('should $description', ({ input, expected }) => {
         expect(parseFunctionId(input)).toEqual(expected);
+    });
+});
+
+describe('hashFunctionId', () => {
+    test('should produce a deterministic 12-character valid JS identifier without a leading underscore', () => {
+        const samples = [
+            'src/utils.js;add',
+            'src/cart.js;Cart.total',
+            'app/src/main.js;<anonymous>',
+            ...Array.from({ length: 200 }, (_, i) => `src/mod${i}.ts;fn${i}`),
+        ];
+
+        for (const readableId of samples) {
+            const hashed = hashFunctionId(readableId);
+            expect(hashed).toMatch(/^[A-Za-z][A-Za-z0-9_]{11}$/);
+            expect(hashed).toBe(hashFunctionId(readableId));
+        }
+
+        expect(new Set(samples.map(hashFunctionId)).size).toBe(samples.length);
+    });
+
+    test('should share a 5-character file prefix for functions in the same module', () => {
+        const a = hashFunctionId('src/utils.js;add');
+        const b = hashFunctionId('src/utils.js;subtract');
+        const otherFile = hashFunctionId('src/math.js;add');
+
+        expect(a.slice(0, 5)).toBe(b.slice(0, 5));
+        expect(a.slice(5)).not.toBe(b.slice(5));
+        expect(a.slice(0, 5)).not.toBe(otherFile.slice(0, 5));
+        expect(a.slice(5)).not.toBe(otherFile.slice(5));
+    });
+
+    test('should not repeat prefix characters in the suffix when readableId has no separator', () => {
+        const hashed = hashFunctionId('standaloneName');
+        expect(hashed).toMatch(/^[A-Za-z][A-Za-z0-9_]{11}$/);
+        expect(hashed.slice(1, 5)).not.toBe(hashed.slice(6, 10));
+    });
+
+    test('createFunctionIdHasher should match hashFunctionId including paths with separators', () => {
+        for (const modulePath of ['src/utils.js', 'src/a;b/file.ts']) {
+            const hashId = createFunctionIdHasher(modulePath);
+            for (const name of ['add', 'Cart.total', '<anonymous>#1']) {
+                const readableId = `${modulePath};${name}`;
+                expect(hashId(readableId)).toBe(hashFunctionId(readableId));
+            }
+        }
+    });
+});
+
+describe('canBeAncestorReadableId', () => {
+    const cases = [
+        {
+            description: 'accept a named function as ancestor of its direct child',
+            parent: 'src/app.js;outer',
+            child: 'src/app.js;outer/inner',
+            expected: true,
+        },
+        {
+            description: 'accept a named function as ancestor of a deeply nested child',
+            parent: 'src/app.js;outer',
+            child: 'src/app.js;outer/mid/inner',
+            expected: true,
+        },
+        {
+            description: 'accept a named function as ancestor of a class method inside it',
+            parent: 'src/app.js;make',
+            child: 'src/app.js;make/Box.open',
+            expected: true,
+        },
+        {
+            description: 'accept a class method as ancestor of a nested callback',
+            parent: 'src/app.js;Cart.total',
+            child: 'src/app.js;Cart.total/<anonymous>',
+            expected: true,
+        },
+        {
+            description: 'reject top-level sibling functions',
+            parent: 'src/app.js;computeOrderTotal',
+            child: 'src/app.js;applyLoyaltyDiscount',
+            expected: false,
+        },
+        {
+            description: 'reject nested sibling functions under the same parent',
+            parent: 'src/app.js;a/c',
+            child: 'src/app.js;a/b',
+            expected: false,
+        },
+        {
+            description: 'reject sibling methods on the same class',
+            parent: 'src/app.js;Cart.total',
+            child: 'src/app.js;Cart.discount',
+            expected: false,
+        },
+        {
+            description: 'reject a getter as ancestor of its setter',
+            parent: 'src/app.js;Cart.size:get',
+            child: 'src/app.js;Cart.size:set',
+            expected: false,
+        },
+        {
+            description: 'reject an unnumbered duplicate as ancestor of a numbered duplicate child',
+            parent: 'src/app.js;render',
+            child: 'src/app.js;render#1/<anonymous>',
+            expected: false,
+        },
+        {
+            description: 'accept a numbered duplicate as ancestor of its own child',
+            parent: 'src/app.js;render#1',
+            child: 'src/app.js;render#1/<anonymous>',
+            expected: true,
+        },
+        {
+            description: 'reject a function as its own ancestor',
+            parent: 'src/app.js;<anonymous>',
+            child: 'src/app.js;<anonymous>',
+            expected: false,
+        },
+        {
+            description:
+                'accept a top-level anonymous function as ancestor of a named inner function',
+            parent: 'src/app.js;<anonymous>',
+            child: 'src/app.js;init',
+            expected: true,
+        },
+        {
+            description:
+                'accept a nested anonymous function as ancestor of a sibling under the same container',
+            parent: 'src/app.js;outer/<anonymous>#1',
+            child: 'src/app.js;outer/helper',
+            expected: true,
+        },
+        {
+            description: 'reject a nested anonymous function as ancestor of a top-level sibling',
+            parent: 'src/app.js;outer/<anonymous>#1',
+            child: 'src/app.js;sibling',
+            expected: false,
+        },
+        {
+            description:
+                'reject a nested anonymous function as ancestor of a function in another scope',
+            parent: 'src/app.js;outer/<anonymous>#1',
+            child: 'src/app.js;other/helper',
+            expected: false,
+        },
+        {
+            description:
+                'accept a computed class method as ancestor of a function nested inside it',
+            parent: 'src/app.js;Cart.<anonymous>',
+            child: 'src/app.js;Cart/next',
+            expected: true,
+        },
+        {
+            description:
+                'accept a numbered computed class method as ancestor of a function nested inside it',
+            parent: 'src/app.js;Cart.<anonymous>#1',
+            child: 'src/app.js;Cart/next',
+            expected: true,
+        },
+        {
+            description: 'reject a computed class method as ancestor of a sibling class method',
+            parent: 'src/app.js;Cart.<anonymous>',
+            child: 'src/app.js;Cart.other',
+            expected: false,
+        },
+        {
+            description: 'accept empty-string-keyed methods as ancestors of their nested functions',
+            parent: 'src/app.js;outer/',
+            child: 'src/app.js;outer/inner',
+            expected: true,
+        },
+        {
+            description:
+                'accept empty-string-keyed class methods as ancestors of their nested functions',
+            parent: 'src/app.js;Cart.',
+            child: 'src/app.js;Cart/inner',
+            expected: true,
+        },
+        {
+            description: 'reject functions from different modules',
+            parent: 'src/a.js;outer',
+            child: 'src/b.js;outer/inner',
+            expected: false,
+        },
+        {
+            description: 'reject invalid readable IDs',
+            parent: 'no-separator',
+            child: 'src/app.js;inner',
+            expected: false,
+        },
+    ];
+
+    test.each(cases)('should $description', ({ parent, child, expected }) => {
+        const result = canBeAncestorReadableId(parent, child);
+        expect(result).toBe(expected);
+    });
+
+    test('should accept every real lexical ancestor-descendant pair from createFunctionIdGenerator', () => {
+        const code = `
+            function outer() {
+                const helper = () => () => {
+                    function deep() {}
+                    return deep;
+                };
+                class Box {
+                    open() {
+                        return [1].map(() => 2);
+                    }
+                    [Symbol.iterator]() {
+                        function next() {}
+                        return next;
+                    }
+                    ""() {
+                        function emptyInner() {}
+                        return emptyInner;
+                    }
+                }
+                return [helper, Box];
+            }
+            (function () {
+                function insideIife() {
+                    return () => 1;
+                }
+                return insideIife;
+            })();
+            const obj = {
+                ""() {
+                    function topEmptyInner() {}
+                    return topEmptyInner;
+                },
+                "<anonymous>"() {
+                    function literalAnonInner() {}
+                    return literalAnonInner;
+                },
+            };
+        `;
+        const ast = parseModule(code);
+        const generator = createFunctionIdGenerator(MODULE_PATH, babelTypes);
+        const ancestorStack: string[] = [];
+        const pairs: [string, string][] = [];
+
+        traverse(ast, {
+            Class: {
+                enter(path) {
+                    generator.enterClass(path);
+                },
+                exit() {
+                    generator.exit();
+                },
+            },
+            Function: {
+                enter(path) {
+                    const id = generator.enterFunction(path);
+                    for (const ancestor of ancestorStack) {
+                        pairs.push([ancestor, id]);
+                    }
+                    ancestorStack.push(id);
+                },
+                exit() {
+                    ancestorStack.pop();
+                    generator.exit();
+                },
+            },
+        });
+
+        expect(pairs.length).toBeGreaterThan(0);
+        for (const [ancestor, descendant] of pairs) {
+            const canEnclosePair = canBeAncestorReadableId(ancestor, descendant);
+            expect(canEnclosePair).toBe(true);
+        }
     });
 });

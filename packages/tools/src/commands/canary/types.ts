@@ -2,6 +2,8 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+import type { RuntimeBenchmarkResult, RuntimePage, RuntimeSettings } from './runtime';
+
 export const INSTRUMENTED_VARIANTS = ['all-functions', 'named-only'] as const;
 export const CANARY_VARIANTS = ['control', ...INSTRUMENTED_VARIANTS] as const;
 export type CanaryVariant = (typeof CANARY_VARIANTS)[number];
@@ -63,6 +65,32 @@ export type CanaryPhase = {
     getValidationCommand?: (root: string, variant: CanaryVariant) => CommandSpec;
     assertBuildOutput: (result: CommandResult, variant: CanaryVariant) => void;
     assertArtifacts?: (filePaths: string[], variant: CanaryVariant) => Promise<void>;
+    // Where an instrumented build writes its Live Debugger symbols, through
+    // DD_LIVE_DEBUGGER_SYMBOLS_PATH. Live Debugger refuses to write them inside the
+    // build's output directory.
+    getSymbolsPath: (root: string, variant: InstrumentedVariant) => string;
+    // Checks the content of the symbols that an instrumented build wrote, for
+    // targets that need more than what assertBuildOutput checks.
+    assertSymbols?: (symbolsPath: string) => Promise<void>;
+    // Phases with a runtime spec can also load their builds in Chrome (--runtime).
+    runtime?: RuntimeSpec;
+};
+
+// What the runtime step serves and loads for a phase.
+export type RuntimeSpec = {
+    // Directory served as the site root for a variant.
+    getServeRoot: (root: string, variant: CanaryVariant) => string;
+    // URL paths of files whose names change with their content. They're served with
+    // a year-long max-age; everything else is revalidated on every load.
+    immutablePaths: RegExp;
+    pages: RuntimePage[];
+    // Added to Chrome's own, for example --host-resolver-rules.
+    chromeFlags: string[];
+};
+
+export type RuntimeOptions = {
+    settings: RuntimeSettings;
+    chromePath: string;
 };
 
 export type Cleanup = {
@@ -74,6 +102,8 @@ export type RegisterCleanup = (cleanup: Cleanup) => void;
 
 export type TargetSetupContext = {
     buildPluginsRoot: string;
+    // The phases this run builds, so a target can skip setup that only some phases need.
+    phaseIds: string[];
     registerCleanup: RegisterCleanup;
     root: string;
     runCommand: RunCommand;
@@ -82,9 +112,10 @@ export type TargetSetupContext = {
 export type TargetRepository = {
     // GitHub repository, as `owner/name`.
     name: string;
-    // Branch whose tip the canary builds.
+    // Branch the canary builds: its newest commit that is at least REGISTRY_HOLD_MS
+    // old, so Datadog's npm mirror serves every package version it pins.
     branch: string;
-    // Temporary pin used instead of the branch tip, for example while upstream is
+    // Temporary pin used instead of the branch, for example while upstream is
     // broken. Link the tracking issue in the reason.
     pin?: {
         commit: string;
@@ -98,6 +129,9 @@ export type CanaryTarget = {
     // Node.js version to use when the checkout doesn't pin one: an exact version, a
     // major or minor version, or an nvm alias such as `lts/*`.
     nodeVersion?: string;
+    // Package manager to use when the checkout's package.json declares none. Only
+    // npm is supported, in the version that ships with the target's Node.js.
+    packageManager?: 'npm';
     getDefaultRoot: () => string;
     getPhases: (root: string) => CanaryPhase[];
     install: (context: TargetSetupContext) => Promise<void>;
@@ -128,8 +162,13 @@ export type CanaryFailure = {
 //   Live Debugger is the suspect;
 // - target: the target, its setup, or its control build failed, so Live
 //   Debugger wasn't evaluated;
+// - registry: Datadog's npm mirror still holds back package versions published
+//   in the last few days, so Live Debugger wasn't evaluated. It clears by itself;
+//   CI doesn't alert on it;
 // - interrupted: the run was stopped before it finished.
-export type FailureKind = 'plugin' | 'target' | 'interrupted';
+// Readers of report.json check these values, so adding one means bumping
+// CanaryReport's schemaVersion.
+export type FailureKind = 'plugin' | 'target' | 'registry' | 'interrupted';
 
 // Where an alert about a failed run is written, and the CI links it includes.
 export type AlertOptions = {
@@ -140,8 +179,22 @@ export type AlertOptions = {
     };
 };
 
+export type RuntimePhaseReport = RuntimeBenchmarkResult<CanaryVariant> & {
+    phase: string;
+};
+
+export type RuntimeReport = {
+    settings: RuntimeSettings;
+    phases: RuntimePhaseReport[];
+};
+
 export type CanaryReport = {
-    schemaVersion: 3;
+    // Bump only for a change that can break a reader of report.json: removing or
+    // renaming a field, changing its type, unit or meaning, or adding a value that
+    // readers check, such as a new FailureKind. Readers reject versions they don't
+    // know but ignore fields they don't read, so every bump breaks them until they're
+    // updated, and adding a field or a section doesn't bump it.
+    schemaVersion: 5;
     status: 'passed' | 'failed';
     failureKind: FailureKind | null;
     target: string;
@@ -168,5 +221,7 @@ export type CanaryReport = {
         };
     };
     phases: PhaseReport[];
+    // Only set with --runtime.
+    runtime: RuntimeReport | null;
     failures: CanaryFailure[];
 };

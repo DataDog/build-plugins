@@ -3,16 +3,107 @@
 // Copyright 2019-Present Datadog, Inc.
 
 import type * as t from '@babel/types';
+import { createHash } from 'crypto';
 
 import {
     ANONYMOUS_FUNCTION_NAME,
     CLASS_MEMBER_SEPARATOR,
     DUPLICATE_SUFFIX_SEPARATOR,
+    FUNCTION_ID_HASH_LENGTH,
     FUNCTION_ID_SEPARATOR,
     SCOPE_SEPARATOR,
 } from '../constants';
 
 import type { BabelPath, BabelTypesModule } from './babel-path.types';
+
+// A UTF-16 surrogate without its pair, which UTF-8 can't encode.
+const LONE_SURROGATE_RX = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+// Starts the UTF-16 that is hashed for IDs with a lone surrogate. UTF-8 never has this byte, so
+// that UTF-16 can't be the UTF-8 of another ID.
+const UTF16_MARKER = Buffer.from([0xff]);
+
+// First character of a hashed function ID: an ASCII letter so an ID is always a valid JS
+// identifier, never starts with `_` (e.g. `__proto__`), and never contains `$` (which collides
+// with query template variables in Datadog). Length-12 IDs also never collide with any
+// `Object.prototype` property.
+const FUNCTION_ID_START_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+const FUNCTION_ID_TAIL_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_';
+// Split the 12-character ID into a 5-character file-path prefix (~29.6 bits) and a 7-character
+// full-ID suffix (~41.8 bits). Every function in the same module shares the 5-character prefix
+// (giving LZ77/gzip/brotli a long repeated run with `$dd?.` / `$dc?.`) while keeping full ~71.5-bit
+// cross-file collision resistance and ~41.8-bit intra-file collision resistance.
+const FUNCTION_ID_FILE_PREFIX_LENGTH = 5;
+
+function sha256Digest(value: string): Buffer {
+    const hash = createHash('sha256');
+    // UTF-8 turns every lone surrogate into U+FFFD, so names that differ only there would share an
+    // ID. Only string keys can hold one, and their IDs are hashed as UTF-16 instead.
+    if (LONE_SURROGATE_RX.test(value)) {
+        hash.update(UTF16_MARKER).update(value, 'utf16le');
+    } else {
+        hash.update(value, 'utf8');
+    }
+    return hash.digest();
+}
+
+function encodeFilePrefix(fileDigest: Buffer): string {
+    let prefix =
+        FUNCTION_ID_START_CHARS[fileDigest.readUInt16BE(0) % FUNCTION_ID_START_CHARS.length];
+    for (let i = 1; i < FUNCTION_ID_FILE_PREFIX_LENGTH; i++) {
+        prefix +=
+            FUNCTION_ID_TAIL_CHARS[fileDigest.readUInt16BE(i * 2) % FUNCTION_ID_TAIL_CHARS.length];
+    }
+    return prefix;
+}
+
+function encodeFullIdSuffix(fullDigest: Buffer): string {
+    let suffix = '';
+    for (let i = 0; i < FUNCTION_ID_HASH_LENGTH - FUNCTION_ID_FILE_PREFIX_LENGTH; i++) {
+        // Read disjoint bytes (10..23) from the 32-byte SHA-256 digest so even separator-less
+        // inputs (where fileDigest === fullDigest) never repeat characters from the prefix.
+        const byteOffset = (FUNCTION_ID_FILE_PREFIX_LENGTH + i) * 2;
+        suffix +=
+            FUNCTION_ID_TAIL_CHARS[
+                fullDigest.readUInt16BE(byteOffset) % FUNCTION_ID_TAIL_CHARS.length
+            ];
+    }
+    return suffix;
+}
+
+/**
+ * Return a per-file hasher that memoizes the 5-character module-path prefix once per file while
+ * producing bit-for-bit identical output to `hashFunctionId` for every readable ID in that file.
+ */
+export function createFunctionIdHasher(modulePath: string): (readableId: string) => string {
+    const separatorIndex = modulePath.indexOf(FUNCTION_ID_SEPARATOR);
+    if (modulePath.length === 0 || separatorIndex === 0) {
+        return hashFunctionId;
+    }
+    const filePart = separatorIndex > 0 ? modulePath.slice(0, separatorIndex) : modulePath;
+    const filePrefix = encodeFilePrefix(sha256Digest(filePart));
+    return (readableId: string): string =>
+        filePrefix + encodeFullIdSuffix(sha256Digest(readableId));
+}
+
+/**
+ * Return the function ID that the instrumented code and the symbol table use for a readable
+ * function ID: 12 valid JS identifier characters (`[A-Za-z][A-Za-z0-9_]{11}`) combining a
+ * 5-character prefix derived from the SHA-256 of the module path with a 7-character suffix
+ * derived from the SHA-256 of the full readable ID (~71.5 bits across files, ~41.8 bits within a
+ * file). Sharing the 5-character prefix across functions in the same module improves bundle
+ * compression while keeping IDs stable across builds and directly usable as property names.
+ */
+export function hashFunctionId(readableId: string): string {
+    const separatorIndex = readableId.indexOf(FUNCTION_ID_SEPARATOR);
+    const filePart = separatorIndex > 0 ? readableId.slice(0, separatorIndex) : readableId;
+    const fileDigest = sha256Digest(filePart);
+    const fullDigest = separatorIndex > 0 ? sha256Digest(readableId) : fileDigest;
+
+    return encodeFilePrefix(fileDigest) + encodeFullIdSuffix(fullDigest);
+}
+
+// Per function ID, the readable ID it's the hash of. A plain object, so bundler caches can store it.
+export type ReadableFunctionIds = Record<string, string>;
 
 export type ParsedFunctionId = {
     // Path of the function's file, relative to the repository root.
@@ -22,24 +113,89 @@ export type ParsedFunctionId = {
 };
 
 const DUPLICATE_SUFFIX_RX = new RegExp(`${DUPLICATE_SUFFIX_SEPARATOR}\\d+$`);
+const ANONYMOUS_SCOPE_SUFFIX = `${SCOPE_SEPARATOR}${ANONYMOUS_FUNCTION_NAME}`;
+const ANONYMOUS_MEMBER_SUFFIX = `${CLASS_MEMBER_SEPARATOR}${ANONYMOUS_FUNCTION_NAME}`;
 
 /**
- * Split a function ID generated by `createFunctionIdGenerator` into its module path and the
- * function's display name. Names can contain the separator (e.g. string keys), so the ID is split
- * at its first occurrence.
+ * Split a readable function ID generated by `createFunctionIdGenerator` into its module path and
+ * the function's display name. Names can contain the separator (e.g. string keys), so the ID is
+ * split at its first occurrence.
  */
-export function parseFunctionId(functionId: string): ParsedFunctionId | undefined {
-    const separatorIndex = functionId.indexOf(FUNCTION_ID_SEPARATOR);
+export function parseFunctionId(readableId: string): ParsedFunctionId | undefined {
+    const separatorIndex = readableId.indexOf(FUNCTION_ID_SEPARATOR);
     if (separatorIndex <= 0) {
         return undefined;
     }
 
-    const modulePath = functionId.slice(0, separatorIndex);
-    const qualifiedName = functionId.slice(separatorIndex + FUNCTION_ID_SEPARATOR.length);
+    const modulePath = readableId.slice(0, separatorIndex);
+    const qualifiedName = readableId.slice(separatorIndex + FUNCTION_ID_SEPARATOR.length);
     const ownNameStart = qualifiedName.lastIndexOf(SCOPE_SEPARATOR) + SCOPE_SEPARATOR.length;
     const ownName = qualifiedName.slice(ownNameStart);
 
     return { modulePath, name: ownName.replace(DUPLICATE_SUFFIX_RX, '') };
+}
+
+/**
+ * Whether a function with `parentReadableId` could lexically enclose a function with
+ * `childReadableId` in the same module, according to how `createFunctionIdGenerator` qualifies
+ * nested names. Used to reject impossible parent-child pairs when a minifier inlines one function
+ * into another.
+ */
+export function canBeAncestorReadableId(
+    parentReadableId: string,
+    childReadableId: string,
+): boolean {
+    if (parentReadableId === childReadableId) {
+        return false;
+    }
+
+    const parentSeparatorIndex = parentReadableId.indexOf(FUNCTION_ID_SEPARATOR);
+    const childSeparatorIndex = childReadableId.indexOf(FUNCTION_ID_SEPARATOR);
+    if (parentSeparatorIndex <= 0 || childSeparatorIndex <= 0) {
+        return false;
+    }
+
+    const parentModulePath = parentReadableId.slice(0, parentSeparatorIndex);
+    const childModulePath = childReadableId.slice(0, childSeparatorIndex);
+    if (parentModulePath !== childModulePath) {
+        return false;
+    }
+
+    const parentQualified = parentReadableId.slice(
+        parentSeparatorIndex + FUNCTION_ID_SEPARATOR.length,
+    );
+    const childQualified = childReadableId.slice(
+        childSeparatorIndex + FUNCTION_ID_SEPARATOR.length,
+    );
+
+    // Named functions always prefix every descendant's qualified name with `<parent>/`.
+    if (childQualified.startsWith(`${parentQualified}${SCOPE_SEPARATOR}`)) {
+        return true;
+    }
+
+    // Anonymous functions and empty-string-keyed methods don't add their own name to the container
+    // stack, so descendants inherit the enclosing container's prefix instead.
+    const parentBase = parentQualified.replace(DUPLICATE_SUFFIX_RX, '');
+    if (parentBase === ANONYMOUS_FUNCTION_NAME || parentBase === '') {
+        return true;
+    }
+
+    let containerPrefix: string | undefined;
+    if (parentBase.endsWith(ANONYMOUS_SCOPE_SUFFIX)) {
+        containerPrefix = parentBase.slice(0, -ANONYMOUS_SCOPE_SUFFIX.length);
+    } else if (parentBase.endsWith(ANONYMOUS_MEMBER_SUFFIX)) {
+        containerPrefix = parentBase.slice(0, -ANONYMOUS_MEMBER_SUFFIX.length);
+    } else if (parentBase.endsWith(SCOPE_SEPARATOR)) {
+        containerPrefix = parentBase.slice(0, -SCOPE_SEPARATOR.length);
+    } else if (parentBase.endsWith(CLASS_MEMBER_SEPARATOR)) {
+        containerPrefix = parentBase.slice(0, -CLASS_MEMBER_SEPARATOR.length);
+    }
+
+    if (containerPrefix !== undefined && containerPrefix.length > 0) {
+        return childQualified.startsWith(`${containerPrefix}${SCOPE_SEPARATOR}`);
+    }
+
+    return false;
 }
 
 // A function or class that the traversal is in.
@@ -51,7 +207,7 @@ type Container = {
 };
 
 export type FunctionIdGenerator = {
-    // Return the ID of a function, and make it the container of the functions inside it.
+    // Return the readable ID of a function, and make it the container of the functions inside it.
     enterFunction: (functionPath: BabelPath<t.Function>) => string;
     // Make a class the container of the functions inside it.
     enterClass: (classPath: BabelPath<t.Class>) => void;
@@ -60,8 +216,9 @@ export type FunctionIdGenerator = {
 };
 
 /**
- * Generate the IDs of a module's functions, as `<module path>;<qualified name>`, during a traversal
- * that enters and exits every function and class of the module.
+ * Generate the readable IDs of a module's functions, as `<module path>;<qualified name>`, during a
+ * traversal that enters and exits every function and class of the module. `hashFunctionId` turns
+ * them into the function IDs of the instrumented code.
  *
  * The qualified name is the function's own name (`<anonymous>` without one), prefixed by the
  * qualified name of the nearest named function or class around it: `Cart.total` for a direct
@@ -189,16 +346,21 @@ function getClassName(classPath: BabelPath<t.Class>, typesModule: BabelTypesModu
     return getAssignedName(classPath.parent, typesModule);
 }
 
+// Live Debugger wraps returned/expression-body values in `$dd_rv<N>` temporaries; ignore them if
+// already-instrumented code is parsed again (for example during warm-cache symbol recovery).
+const SYNTHETIC_RETURN_VAR_RX = /^\$dd_rv\d+$/;
+
 // Name of a function or class from what it's assigned to.
 function getAssignedName(parent: t.Node, typesModule: BabelTypesModule): string | null {
     // Variable declaration: const foo = () => {}
     if (typesModule.isVariableDeclarator(parent) && typesModule.isIdentifier(parent.id)) {
-        return parent.id.name;
+        return SYNTHETIC_RETURN_VAR_RX.test(parent.id.name) ? null : parent.id.name;
     }
 
     // Assignment: foo = () => {} or obj.foo = () => {}
     if (typesModule.isAssignmentExpression(parent)) {
-        return getAssignmentTargetName(parent.left, typesModule);
+        const name = getAssignmentTargetName(parent.left, typesModule);
+        return name && SYNTHETIC_RETURN_VAR_RX.test(name) ? null : name;
     }
 
     // Object property: { foo: () => {} }

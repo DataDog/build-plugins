@@ -5,19 +5,33 @@
 import type { ParserPlugin } from '@babel/parser';
 import type _traverse from '@babel/traverse';
 import type * as BabelTypes from '@babel/types';
-import { LIVE_DEBUGGER_CATCH_FUNCTION, LIVE_DEBUGGER_PROBES_FUNCTION } from '@dd/core/constants';
+import { LIVE_DEBUGGER_CATCH_GLOBAL, LIVE_DEBUGGER_PROBES_GLOBAL } from '@dd/core/constants';
 import type MagicStringType from 'magic-string';
 import type { SourceMap } from 'magic-string';
 
-import { LIVE_DEBUGGER_THROW_FUNCTION, SKIP_INSTRUMENTATION_COMMENT } from '../constants';
-import { getFunctionIdPath } from '../paths';
+import { LIVE_DEBUGGER_THROW_METHOD, SKIP_INSTRUMENTATION_COMMENT } from '../constants';
+import type { ModuleUninstrumentedFunction } from '../symbol-table/types';
 import type { DecoratorSyntax, FunctionKind } from '../types';
 
 import type { BabelPath, BabelTypesModule } from './babel-path.types';
 import { resolveCjsDefaultExport } from './cjs-interop';
-import { createFunctionIdGenerator, getFunctionName } from './functionId';
-import { canInstrumentFunction, shouldSkipFunction } from './instrumentation';
-import { getLocalVariableDeclarations, getParameterNames } from './scopeTracker';
+import { HAS_EXPORT_SYNTAX, collectExportedReachableFunctions } from './exportedReachability';
+import { getFunctionIdPath, stripQuery } from './functionIdPath';
+import { createFunctionIdGenerator, createFunctionIdHasher, getFunctionName } from './functionId';
+import type { ReadableFunctionIds } from './functionId';
+import {
+    canInstrumentFunction,
+    isFunctionSmallerThan,
+    shouldSkipFunction,
+} from './instrumentation';
+import {
+    getLocalVariableDeclarations,
+    getParameterNames,
+    getReassignedParameterNames,
+    hasOffsetInRange,
+    isParameterAlias,
+    mayContainParameterAliases,
+} from './scopeTracker';
 import type { LocalVariableDeclaration } from './scopeTracker';
 
 type TraverseFn = typeof _traverse;
@@ -90,7 +104,17 @@ function requireOptionalPeerDep<T>(name: RequiredPeerDep): T {
     }
 }
 
+let customRequire: ((id: string) => unknown) | undefined;
+
+export function setTransformRequire(req: (id: string) => unknown): void {
+    customRequire = req;
+    hasLoadedTransformRuntime = false;
+}
+
 function loadKnownPeerDep(name: RequiredPeerDep): unknown {
+    if (customRequire) {
+        return customRequire(name);
+    }
     switch (name) {
         case '@babel/parser':
             // eslint-disable-next-line global-require, @typescript-eslint/no-var-requires
@@ -138,28 +162,8 @@ function isMissingPeerDepError(error: unknown): error is NodeModuleError {
     return REQUIRED_PEER_DEPS.some((dep) => error.message.includes(dep));
 }
 
-function escapeSingleQuotedJavaScriptString(value: string): string {
-    return value.replace(/['\\\n\r\u2028\u2029]/g, (character) => {
-        switch (character) {
-            case "'":
-                return "\\'";
-            case '\\':
-                return '\\\\';
-            case '\n':
-                return '\\n';
-            case '\r':
-                return '\\r';
-            case '\u2028':
-                return '\\u2028';
-            case '\u2029':
-                return '\\u2029';
-            default:
-                return character;
-        }
-    });
-}
-
-const HAS_FUNCTION_SYNTAX = /\bfunction\b|=>|\bclass\b|\)\s*\{/;
+export const HAS_FUNCTION_SYNTAX = /\bfunction\b|=>|\bclass\b|\)\s*\{/;
+export { HAS_EXPORT_SYNTAX };
 
 interface ReturnInfo {
     start: number;
@@ -168,28 +172,41 @@ interface ReturnInfo {
     argStart: number | undefined;
     argEnd: number | undefined;
     hasSequenceExpressionArgument: boolean;
+    // True when the argument is a short pure leaf expression (e.g. an identifier or literal)
+    // without leading comments, so `return p ? p(expr) : expr` can avoid declaring `$dd_rvN`.
+    isAtomic: boolean;
     // True when the return is the brace-less body of an if, else, loop, label,
     // or with statement, where inserted statements need braces around them.
     isStatementBody: boolean;
 }
 
 interface FunctionTarget {
+    functionStart: number;
     bodyStart: number;
     // Where an expression body's block prefix goes; see getExpressionBodyPrefixStart.
     bodyPrefixStart: number;
     bodyEnd: number;
     functionEnd: number;
     isExpressionBody: boolean;
+    isAtomicExpressionBody: boolean;
     hasSequenceExpressionBody: boolean;
     aliasesExpressionBodySuperCall: boolean;
     needsTrailingReturn: boolean;
     useThisAlias: boolean;
+    hasUndefinedThis: boolean;
+    // What the hooks receive as the function's `this` when not omitted; see getReceiverArg.
+    receiverArg: string;
+    shadowsProbesGlobal: boolean;
+    shadowsCatchGlobal: boolean;
     bodyParenStart: number | undefined;
     directivesEnd: number | undefined;
+    // The hash of the function's readable ID.
     functionId: string;
     probeVarName: string;
     probeIdx: string;
     entryVars: string[];
+    // Captured parameters the function may reassign after entry, so exit hooks report them again.
+    reassignedParams: string[];
     localVars: LocalVariableDeclaration[];
     returns: ReturnInfo[];
 }
@@ -212,27 +229,64 @@ export interface TransformOptions {
     honorSkipComments: boolean;
     functionTypes: FunctionKind[] | undefined;
     namedOnly: boolean;
+    // Minimum own AST node count of a function body to instrument; 0 disables skipping.
+    minFunctionSize?: number;
+    // When set, only instrument exported functions (0) and same-file functions reachable
+    // within `exportedOnlyDepth` call/reference/nesting hops. Undefined disables filtering.
+    exportedOnlyDepth?: number;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
+    // Whether the bundler is known to make `this` at the top level of an ES module `undefined`.
+    // Arrow functions there then omit `self` from hook calls; see getReceiverArg.
+    hasUndefinedTopLevelThis: boolean;
+    // Whether to instrument eligible functions. When false, only collects function symbols.
+    instrument?: boolean;
+    // Whether to collect uninstrumented function symbols for SymDB.
+    collectSymbols?: boolean;
+    // Whether the target environment preserves ES2020 optional chaining (`?.`) without
+    // downleveling it. Defaults to true; set to false for pre-ES2020 build targets.
+    supportsOptionalChaining?: boolean;
 }
 
+// TypeScript files, which can't contain JSX. In them, `<number>value` is a type assertion, where
+// the JSX grammar reads the start of an element.
+const TYPESCRIPT_WITHOUT_JSX_PATTERN = /\.[cm]?ts$/i;
+
+// Standard syntax that Babel 7.24 only parses with a plugin: `using` declarations, import
+// attributes and `accessor` fields, which TypeScript also allows without decorators. Later
+// versions parse the first two by default.
+const STANDARD_SYNTAX_PLUGINS: ParserPlugin[] = [
+    'explicitResourceManagement',
+    'importAttributes',
+    'decoratorAutoAccessors',
+];
+
 /**
- * Build the Babel parser plugin list. Decorators are opt-in per proposal
+ * Build the Babel parser plugin list for a module. Decorators are opt-in per proposal
  * because Babel cannot enable the legacy and Stage 3 grammars simultaneously.
  */
-function getParserPlugins(decorators: DecoratorSyntax): ParserPlugin[] {
-    if (decorators === 'modern') {
-        // TC39 Stage 3 decorators, including `accessor` auto-accessor fields.
-        return ['jsx', 'typescript', 'decorators', 'decoratorAutoAccessors'];
-    }
+function getParserPlugins(decorators: DecoratorSyntax, filePath: string): ParserPlugin[] {
+    // Other files get both grammars: JavaScript files can contain JSX, and TypeScript can come
+    // under other names, such as the script of a Vue component.
+    const moduleFile = stripQuery(filePath);
+    const languagePlugins: ParserPlugin[] = TYPESCRIPT_WITHOUT_JSX_PATTERN.test(moduleFile)
+        ? ['typescript']
+        : ['jsx', 'typescript'];
+    // TC39 Stage 3 decorators, or TypeScript's `experimentalDecorators` grammar, which also
+    // allows parameter decorators.
+    const decoratorsPlugin: ParserPlugin =
+        decorators === 'modern' ? 'decorators' : 'decorators-legacy';
 
-    // TypeScript's `experimentalDecorators` grammar (also allows parameter decorators).
-    return ['jsx', 'typescript', 'decorators-legacy'];
+    return [...languagePlugins, decoratorsPlugin, ...STANDARD_SYNTAX_PLUGINS];
 }
 
 export interface TransformResult {
     code: string;
     map?: SourceMap;
+    // The readable IDs of the instrumented functions.
+    readableIds: ReadableFunctionIds;
+    // Functions in the module that were not instrumented.
+    uninstrumentedFunctions: ModuleUninstrumentedFunction[];
     failedCount: number;
     instrumentedCount: number;
     skippedByCommentCount: number;
@@ -253,8 +307,14 @@ export function transformCode(options: TransformOptions): TransformResult {
         honorSkipComments,
         functionTypes,
         namedOnly,
+        minFunctionSize = 0,
+        exportedOnlyDepth,
         decorators,
         exceptionReplay,
+        hasUndefinedTopLevelThis,
+        instrument = true,
+        collectSymbols = true,
+        supportsOptionalChaining = true,
     } = options;
 
     let failedCount = 0;
@@ -263,36 +323,75 @@ export function transformCode(options: TransformOptions): TransformResult {
     let skippedUnsupportedCount = 0;
     let totalFunctions = 0;
 
-    if (containsUnsupportedImports(code)) {
-        return {
-            code,
-            failedCount,
-            instrumentedCount,
-            skippedByCommentCount,
-            skippedFileCount: 1,
-            skippedUnsupportedCount,
-            totalFunctions,
-        };
-    }
+    const hasUnsupportedImports = instrument && containsUnsupportedImports(code);
+    const hasNoExportsForExportedOnly =
+        instrument && exportedOnlyDepth !== undefined && !HAS_EXPORT_SYNTAX.test(code);
+    const shouldInstrument = instrument && !hasUnsupportedImports && !hasNoExportsForExportedOnly;
+    const skippedFileCount = hasUnsupportedImports ? 1 : 0;
 
-    if (!HAS_FUNCTION_SYNTAX.test(code)) {
+    if ((!shouldInstrument && !collectSymbols) || !HAS_FUNCTION_SYNTAX.test(code)) {
         return {
             code,
+            readableIds: {},
+            uninstrumentedFunctions: [],
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
-            skippedFileCount: 0,
+            skippedFileCount,
             skippedUnsupportedCount,
             totalFunctions,
         };
     }
 
     getTransformRuntime();
-    const ast = parse(code, {
-        sourceType: 'unambiguous',
-        plugins: getParserPlugins(decorators),
-        sourceFilename: filePath,
-    });
+    let ast: BabelTypes.File;
+    try {
+        ast = parse(code, {
+            sourceType: 'unambiguous',
+            plugins: getParserPlugins(decorators, filePath),
+            sourceFilename: filePath,
+        });
+    } catch (error) {
+        if (hasUnsupportedImports || hasNoExportsForExportedOnly) {
+            return {
+                code,
+                readableIds: {},
+                uninstrumentedFunctions: [],
+                failedCount,
+                instrumentedCount,
+                skippedByCommentCount,
+                skippedFileCount,
+                skippedUnsupportedCount,
+                totalFunctions,
+            };
+        }
+        throw error;
+    }
+
+    const exportedReachableFunctions =
+        shouldInstrument && exportedOnlyDepth !== undefined
+            ? collectExportedReachableFunctions(ast, exportedOnlyDepth, traverse, babelTypes)
+            : undefined;
+    if (exportedReachableFunctions && exportedReachableFunctions.size === 0 && !collectSymbols) {
+        return {
+            code,
+            readableIds: {},
+            uninstrumentedFunctions: [],
+            failedCount,
+            instrumentedCount,
+            skippedByCommentCount,
+            skippedFileCount,
+            skippedUnsupportedCount,
+            totalFunctions,
+        };
+    }
+    const shouldInstrumentFunctions =
+        shouldInstrument && (!exportedReachableFunctions || exportedReachableFunctions.size > 0);
+
+    // Babel parses a file as a module when it has module syntax, such as `import` or `export`.
+    // Other files keep `this`: they may be CommonJS, which a later plugin can still convert.
+    const isModule = ast.program.sourceType === 'module';
+    const hasUndefinedModuleThis = hasUndefinedTopLevelThis && isModule;
 
     // Read-only traverse: collect instrumentation targets without mutating the AST
     const targets: FunctionTarget[] = [];
@@ -301,12 +400,30 @@ export function transformCode(options: TransformOptions): TransformResult {
     const superCallsByConstructorNode = new Map<BabelTypes.Node, SuperCallTarget[]>();
     const functionIdPath = getFunctionIdPath(filePath, repositoryRoot);
     const functionIds = createFunctionIdGenerator(functionIdPath, babelTypes);
+    const hashId = createFunctionIdHasher(functionIdPath);
+    const readableIds: ReadableFunctionIds = {};
+    const uninstrumentedFunctions: ModuleUninstrumentedFunction[] = [];
+    const functionStack: string[] = [];
+    // Offsets of the identifiers named `arguments` or `eval`, which can reassign parameters without
+    // assigning their bindings. Only collected in files that may contain them.
+    const parameterAliasOffsets: number[] = [];
+    const parameterAliasVisitor =
+        shouldInstrumentFunctions && mayContainParameterAliases(code)
+            ? {
+                  Identifier(path: BabelPath<BabelTypes.Identifier>) {
+                      if (isParameterAlias(path.node.name)) {
+                          parameterAliasOffsets.push(path.node.start!);
+                      }
+                  },
+              }
+            : {};
     let probeVarCounter = 0;
 
     // @babel/parser and @babel/traverse bundle separate copies of @babel/types,
     // causing a structural type mismatch. The cast is safe: parse() returns a
     // valid AST that traverse() accepts at runtime.
     traverse(ast as unknown as BabelTypes.Node, {
+        ...parameterAliasVisitor,
         Class: {
             enter(path: BabelPath<BabelTypes.Class>) {
                 functionIds.enterClass(path);
@@ -317,9 +434,39 @@ export function transformCode(options: TransformOptions): TransformResult {
         },
         Function: {
             enter(path: BabelPath<BabelTypes.Function>) {
-                totalFunctions++;
                 // Before the skip checks, so skipped functions don't change the IDs of other functions.
-                const functionId = functionIds.enterFunction(path);
+                const readableId = functionIds.enterFunction(path);
+                const parentReadableId = functionStack[functionStack.length - 1];
+                functionStack.push(readableId);
+
+                const recordUninstrumented = () => {
+                    if (!collectSymbols) {
+                        return;
+                    }
+                    const bodyLoc = path.node.body.loc;
+                    uninstrumentedFunctions.push({
+                        readableId,
+                        start: bodyLoc
+                            ? { line: bodyLoc.start.line, column: bodyLoc.start.column }
+                            : undefined,
+                        // Babel's `loc.end` is exclusive (one column past the closing token).
+                        // Normalize to inclusive so it matches chunk-located ranges.
+                        end: bodyLoc
+                            ? {
+                                  line: bodyLoc.end.line,
+                                  column: Math.max(0, bodyLoc.end.column - 1),
+                              }
+                            : undefined,
+                        parentReadableId,
+                    });
+                };
+
+                if (!shouldInstrumentFunctions) {
+                    recordUninstrumented();
+                    return;
+                }
+
+                totalFunctions++;
 
                 const derivedConstructor = getDerivedConstructor(path, babelTypes);
                 if (derivedConstructor) {
@@ -335,6 +482,7 @@ export function transformCode(options: TransformOptions): TransformResult {
 
                 if (!canInstrumentFunction(path, babelTypes)) {
                     skippedUnsupportedCount++;
+                    recordUninstrumented();
                     return;
                 }
 
@@ -343,6 +491,7 @@ export function transformCode(options: TransformOptions): TransformResult {
                     shouldSkipFunction(path, SKIP_INSTRUMENTATION_COMMENT, babelTypes)
                 ) {
                     skippedByCommentCount++;
+                    recordUninstrumented();
                     return;
                 }
 
@@ -351,19 +500,49 @@ export function transformCode(options: TransformOptions): TransformResult {
                     !functionTypes.includes(getFunctionKind(path.node, babelTypes))
                 ) {
                     skippedUnsupportedCount++;
+                    recordUninstrumented();
                     return;
                 }
 
                 if (namedOnly && !getFunctionName(path, babelTypes)) {
                     skippedUnsupportedCount++;
+                    recordUninstrumented();
+                    return;
+                }
+
+                if (
+                    minFunctionSize > 0 &&
+                    isFunctionSmallerThan(path.node, minFunctionSize, babelTypes)
+                ) {
+                    skippedUnsupportedCount++;
+                    recordUninstrumented();
+                    return;
+                }
+
+                if (exportedReachableFunctions && !exportedReachableFunctions.has(path.node)) {
+                    skippedUnsupportedCount++;
+                    recordUninstrumented();
                     return;
                 }
 
                 try {
                     const node = path.node;
+                    const functionId = hashId(readableId);
+                    if (
+                        Object.prototype.hasOwnProperty.call(readableIds, functionId) &&
+                        readableIds[functionId] !== readableId
+                    ) {
+                        throw new Error(`Function ID hash collision in ${functionIdPath}`);
+                    }
                     const idx = probeVarCounter++;
                     const probeVarName = `$dd_p${idx}`;
                     const entryVars = getParameterNames(node, babelTypes);
+                    // Completed once the traversal has found the `arguments` and `eval` identifiers.
+                    const reassignedParams = getReassignedParameterNames(
+                        path,
+                        entryVars,
+                        babelTypes,
+                    );
                     const localVars = getLocalVariableDeclarations(node, babelTypes);
 
                     const isExpressionBody =
@@ -371,6 +550,7 @@ export function transformCode(options: TransformOptions): TransformResult {
                         !babelTypes.isBlockStatement(node.body);
                     const hasSequenceExpressionBody =
                         isExpressionBody && babelTypes.isSequenceExpression(node.body);
+                    const bodyPrefixStart = getExpressionBodyPrefixStart(code, node.body);
                     const constructorPath = getDerivedConstructorForLexicalThis(path, babelTypes);
                     const useThisAlias = constructorPath != null;
                     if (constructorPath) {
@@ -380,12 +560,30 @@ export function transformCode(options: TransformOptions): TransformResult {
                             constructorPath.node.body.start!,
                         );
                     }
+                    const aliasesExpressionBodySuperCall =
+                        useThisAlias &&
+                        isExpressionBody &&
+                        isSuperCallExpression(node.body, babelTypes);
+                    const isAtomicExpressionBody =
+                        isExpressionBody &&
+                        !aliasesExpressionBodySuperCall &&
+                        !hasSequenceExpressionBody &&
+                        bodyPrefixStart === node.body.start &&
+                        !babelTypes.isBlockStatement(node.body) &&
+                        isAtomicReturnExpression(node.body, babelTypes);
+                    const thisSource = getThisSource(path, babelTypes);
+                    const hasUndefinedThis =
+                        !useThisAlias &&
+                        (thisSource === 'namespace-or-enum' ||
+                            thisSource === 'derived-constructor-parameters' ||
+                            (thisSource === 'top-level' && hasUndefinedModuleThis));
+                    const receiverArg = getReceiverArg(useThisAlias);
 
                     const returns: ReturnInfo[] = [];
                     const needsTrailingReturn =
                         isExpressionBody ||
                         !babelTypes.isBlockStatement(node.body) ||
-                        !alwaysReturns(node.body.body, babelTypes);
+                        !neverFallsThrough(node.body.body, babelTypes);
                     if (!isExpressionBody && babelTypes.isBlockStatement(node.body)) {
                         collectReturnStatements(code, node.body.body, returns, babelTypes, false);
                     }
@@ -401,18 +599,25 @@ export function transformCode(options: TransformOptions): TransformResult {
                     }
 
                     targets.push({
+                        functionStart: node.start!,
                         bodyStart: node.body.start!,
-                        bodyPrefixStart: getExpressionBodyPrefixStart(code, node.body),
+                        bodyPrefixStart,
                         bodyEnd: node.body.end!,
                         functionEnd: node.end!,
                         isExpressionBody,
+                        isAtomicExpressionBody,
                         hasSequenceExpressionBody,
-                        aliasesExpressionBodySuperCall:
-                            useThisAlias &&
-                            isExpressionBody &&
-                            isSuperCallExpression(node.body, babelTypes),
+                        aliasesExpressionBodySuperCall,
                         needsTrailingReturn,
                         useThisAlias,
+                        hasUndefinedThis,
+                        receiverArg,
+                        shadowsProbesGlobal: Boolean(
+                            path.scope.getBinding(LIVE_DEBUGGER_PROBES_GLOBAL),
+                        ),
+                        shadowsCatchGlobal: Boolean(
+                            path.scope.getBinding(LIVE_DEBUGGER_CATCH_GLOBAL),
+                        ),
                         bodyParenStart:
                             isExpressionBody && typeof node.body.extra?.parenStart === 'number'
                                 ? node.body.extra.parenStart
@@ -422,16 +627,20 @@ export function transformCode(options: TransformOptions): TransformResult {
                         probeVarName,
                         probeIdx: String(idx),
                         entryVars,
+                        reassignedParams,
                         localVars,
                         returns,
                     });
 
+                    readableIds[functionId] = readableId;
                     instrumentedCount++;
                 } catch (error) {
                     failedCount++;
+                    recordUninstrumented();
                 }
             },
             exit() {
+                functionStack.pop();
                 functionIds.exit();
             },
         },
@@ -440,13 +649,27 @@ export function transformCode(options: TransformOptions): TransformResult {
     if (instrumentedCount === 0) {
         return {
             code,
+            readableIds,
+            uninstrumentedFunctions,
             failedCount,
             instrumentedCount,
             skippedByCommentCount,
-            skippedFileCount: 0,
+            skippedFileCount,
             skippedUnsupportedCount,
             totalFunctions,
         };
+    }
+
+    // Any `arguments` or `eval` inside a function, including in nested functions, may reassign its
+    // parameters.
+    parameterAliasOffsets.sort((a, b) => a - b);
+    for (const target of targets) {
+        if (
+            target.reassignedParams.length < target.entryVars.length &&
+            hasOffsetInRange(parameterAliasOffsets, target.functionStart, target.functionEnd)
+        ) {
+            target.reassignedParams = target.entryVars;
+        }
     }
 
     const s = new MagicString(code);
@@ -462,7 +685,7 @@ export function transformCode(options: TransformOptions): TransformResult {
     // Process inner (deeper) functions before outer ones so same-side
     // MagicString insertions at shared positions stack in the correct order.
     for (let i = targets.length - 1; i >= 0; i--) {
-        injectInstrumentation(s, code, targets[i], exceptionReplay);
+        injectInstrumentation(s, code, targets[i], exceptionReplay, supportsOptionalChaining);
     }
     for (const target of constructorThisAliasTargets) {
         injectConstructorThisAlias(s, code, target);
@@ -471,10 +694,12 @@ export function transformCode(options: TransformOptions): TransformResult {
     return {
         code: s.toString(),
         map: s.generateMap({ source: filePath, hires: true }),
+        readableIds,
+        uninstrumentedFunctions,
         failedCount,
         instrumentedCount,
         skippedByCommentCount,
-        skippedFileCount: 0,
+        skippedFileCount,
         skippedUnsupportedCount,
         totalFunctions,
     };
@@ -488,12 +713,14 @@ function injectInstrumentation(
     code: string,
     target: FunctionTarget,
     exceptionReplay: boolean,
+    supportsOptionalChaining: boolean,
 ): void {
     const {
         probeVarName,
         probeIdx,
         functionId,
         entryVars,
+        reassignedParams,
         localVars,
         returns,
         bodyStart,
@@ -501,55 +728,97 @@ function injectInstrumentation(
         bodyEnd,
         functionEnd,
         isExpressionBody,
+        isAtomicExpressionBody,
         hasSequenceExpressionBody,
         aliasesExpressionBodySuperCall,
         useThisAlias,
+        hasUndefinedThis,
+        receiverArg,
+        shadowsProbesGlobal,
+        shadowsCatchGlobal,
         bodyParenStart,
         directivesEnd,
     } = target;
 
     const rvVarName = `$dd_rv${probeIdx}`;
-    const receiverArg = useThisAlias ? '$dd_t' : 'this';
+    const needsReturnVar = isExpressionBody
+        ? !isAtomicExpressionBody
+        : returns.some((ret) => ret.argStart != null && !ret.isAtomic);
+    const rvDecl = needsReturnVar ? `,${rvVarName}` : '';
 
-    const entryVarsList = entryVars.join(', ');
+    const hasParams = entryVars.length > 0;
+    const entryArgs = hasParams ? `{${entryVars.join(',')}}` : undefined;
+    // Omit `self` when top-level ESM `this` is known to be `undefined` (the SDK defaults omitted
+    // `self` to `undefined`). Ordering `(args, self)` lets top-level ESM arrows skip placeholders.
+    const entryReceiver = hasUndefinedThis ? undefined : receiverArg;
+    const entryCallArgs = formatZeroPlaceholderArgs([entryArgs, entryReceiver]);
 
-    const hasParams = entryVarsList !== '';
+    // The SDK keeps the receiver and arguments from entry, so exit hooks only receive parameters
+    // that may have been reassigned, and `$dd_t` for arrows inside derived constructors whose
+    // receiver alias is only set once `super()` returns.
+    const reassignedArgs =
+        reassignedParams.length > 0 ? `{${reassignedParams.join(',')}}` : undefined;
+    const exitReceiver = useThisAlias ? receiverArg : undefined;
 
-    const entryArgs = `{${entryVarsList}}`;
-    const argsArg = hasParams ? `, ${entryArgs}` : '';
+    // Combine in-scope locals and reassigned parameters into one `frame` object for the callable
+    // return handle `p(value?, frame?, self?)`. Parameter names and local names are disjoint
+    // (`getLocalVariableDeclarations` excludes parameters), so the SDK partitions `frame` using
+    // the entry argument keys.
+    const getReturnArgs = (returnValue: string | undefined, exitPosition: number) => {
+        const frame = getExitFrameArg(localVars, reassignedParams, exitPosition);
+        return formatReturnArguments(returnValue, frame, exitReceiver);
+    };
 
-    const escapedFunctionId = escapeSingleQuotedJavaScriptString(functionId);
-    // `$dd_entry` swaps the probe list for a handle identifying this invocation
-    // (undefined when no probe produced an entry), reusing the same binding so
-    // every exit hook pairs with its own entry state, not a concurrent call's.
+    // `globalThis.$dd` is `undefined` when no probes are active (short-circuiting on entry without
+    // allocating) and maps `<functionId> -> entryFn(args?, self?)` otherwise. `entryFn` returns a
+    // callable per-invocation handle `p(value?, frame?, self?)` with a `p.$ddt(...)` throw method,
+    // or `undefined` when no probe accepted the invocation.
     //
-    // The guard keeps the function from throwing where `$dd_probes` isn't defined:
-    // before the Browser Debugger SDK initializes, and in global scopes without the
-    // SDK, such as a sandboxed iframe or a worker. It reads `globalThis` instead of
-    // using `typeof`, which minifiers turn into a relational string comparison that
-    // engines don't fast-path. It adds no string literal, which RUM privacy would
-    // collect, and keeps the bare call whose function ID RUM privacy leaves inline.
-    const probeDecl = `let ${probeVarName} = globalThis.${LIVE_DEBUGGER_PROBES_FUNCTION} !== void 0 && ${LIVE_DEBUGGER_PROBES_FUNCTION}('${escapedFunctionId}');`;
-    const entryCall = `if (${probeVarName}) ${probeVarName} = $dd_entry(${probeVarName}, ${receiverArg}${argsArg});`;
-    // Exception Replay calls `$dd_catch` for every exception leaving the function, whether or not
-    // a probe is active, so the SDK can capture the arguments of each frame the exception passes
-    // through. It's a separate `if` rather than an `else`, so a frame still gets its Exception
-    // Replay snapshot when a probe is active. The guard and the bare call with a literal function
-    // ID follow `$dd_probes`, for the same reasons.
-    const catchHook = exceptionReplay
-        ? ` if (globalThis.${LIVE_DEBUGGER_CATCH_FUNCTION} !== void 0) ${LIVE_DEBUGGER_CATCH_FUNCTION}('${escapedFunctionId}', $dd_e, ${receiverArg}${argsArg});`
-        : '';
-    const catchBlock = `catch($dd_e) { if (${probeVarName}) ${LIVE_DEBUGGER_THROW_FUNCTION}(${probeVarName}, $dd_e, ${receiverArg}${argsArg});${catchHook} throw $dd_e; }`;
+    // Using identifier property names emits zero string literals, so RUM privacy leaves them
+    // untouched without needing call-argument exclusions. Running entry before `try` guarantees
+    // `p` is already a handle or `undefined` if anything inside `try` throws (so `onEntry` must
+    // never throw).
+    let probeDecl: string;
+    if (supportsOptionalChaining) {
+        probeDecl = `let ${probeVarName}=globalThis.${LIVE_DEBUGGER_PROBES_GLOBAL}?.${functionId}?.(${entryCallArgs})${rvDecl};`;
+    } else {
+        const probesRef = shadowsProbesGlobal
+            ? `globalThis.${LIVE_DEBUGGER_PROBES_GLOBAL}`
+            : LIVE_DEBUGGER_PROBES_GLOBAL;
+        probeDecl = `let ${probeVarName}=globalThis.${LIVE_DEBUGGER_PROBES_GLOBAL}&&${probesRef}.${functionId}${rvDecl};if(${probeVarName})${probeVarName}=${probeVarName}(${entryCallArgs});`;
+    }
+
+    // Exception Replay calls `globalThis.$dc?.<id>?.(error, handle, fullArgs?, self?)` for every
+    // exception leaving the function (whether or not a probe was active at entry, including async
+    // functions entered before `DD_DEBUGGER.init()`). Guarding the call itself ensures a third-party
+    // `$dc` global without `<id>` never replaces the app's real exception with a TypeError. Without
+    // Exception Replay, `p.$ddt` reports the exception to any active probe on this invocation.
+    let throwExpr: string;
+    if (exceptionReplay) {
+        const catchExtra = formatZeroPlaceholderArgs([entryArgs, entryReceiver]);
+        const catchArgs = catchExtra
+            ? `$dd_e,${probeVarName},${catchExtra}`
+            : `$dd_e,${probeVarName}`;
+        if (supportsOptionalChaining) {
+            throwExpr = `globalThis.${LIVE_DEBUGGER_CATCH_GLOBAL}?.${functionId}?.(${catchArgs})`;
+        } else {
+            const catchRef = shadowsCatchGlobal
+                ? `globalThis.${LIVE_DEBUGGER_CATCH_GLOBAL}`
+                : LIVE_DEBUGGER_CATCH_GLOBAL;
+            throwExpr = `globalThis.${LIVE_DEBUGGER_CATCH_GLOBAL}&&${catchRef}.${functionId}&&${catchRef}.${functionId}(${catchArgs})`;
+        }
+    } else {
+        const throwExtra = formatZeroPlaceholderArgs([reassignedArgs, exitReceiver]);
+        const throwArgs = throwExtra ? `$dd_e,${throwExtra}` : '$dd_e';
+        throwExpr = supportsOptionalChaining
+            ? `${probeVarName}?.${LIVE_DEBUGGER_THROW_METHOD}(${throwArgs})`
+            : `${probeVarName}&&${probeVarName}.${LIVE_DEBUGGER_THROW_METHOD}(${throwArgs})`;
+    }
+    const catchBlock = `catch($dd_e){throw ${throwExpr},$dd_e}`;
 
     if (isExpressionBody) {
         // Arrow expression body: (a) => expr
-        // Wrap in block body with temp variable to avoid duplicating nested expressions
-
-        // Handle parenthesized expression bodies: () => ({key: value})
-        // The parentheses must be removed when converting to a block body,
-        // otherwise the output would be => ({block_code}) which is a syntax error.
-        // Babel stores nested bodies like `((1))` as body `1`, so every wrapper
-        // paren around the body range must be removed before injecting a block.
+        // Wrap in block body, removing any wrapper parens around the expression body.
         //
         // Blank the paren with `update(..., '')` rather than `remove()`. When the
         // body is itself an instrumented function whose end abuts the closing
@@ -570,40 +839,36 @@ function injectInstrumentation(
             }
         }
 
-        const prefix = [
-            '{',
-            probeDecl,
-            'try {',
-            entryCall,
-            aliasesExpressionBodySuperCall
-                ? `const ${rvVarName} = ($dd_t = `
-                : `const ${rvVarName} = `,
-        ]
-            .filter(Boolean)
-            .join('\n');
-
-        const returnCaptureArgs = getReturnCaptureArgs(entryArgs, hasParams, localVars, bodyEnd);
-        let expressionSuffix = hasSequenceExpressionBody ? ');' : ';';
-        if (aliasesExpressionBodySuperCall) {
-            expressionSuffix = hasSequenceExpressionBody ? '));' : ');';
+        if (isAtomicExpressionBody) {
+            const expr = code.slice(bodyStart, bodyEnd);
+            const returnArgs = getReturnArgs(expr, bodyEnd);
+            s.update(
+                bodyStart,
+                bodyEnd,
+                `{${probeDecl}try{return ${probeVarName}?${probeVarName}(${returnArgs}):${expr}}${catchBlock}}`,
+            );
+            return;
         }
-        const suffix = [
-            expressionSuffix,
-            `if (${probeVarName}) $dd_return(${probeVarName}, ${rvVarName}, ${receiverArg}${returnCaptureArgs});`,
-            `return ${rvVarName};`,
-            `} ${catchBlock}`,
-            '}',
-        ].join('\n');
 
-        // Anchor each injected line to the original expression's location by
-        // editing the first boundary char and appending after the body. This
-        // avoids overwriting nested function instrumentation when a curried
-        // arrow's expression body ends at the inner function's closing brace.
-        // For a single-char body (e.g. `() => 1`) the two ranges would
-        // collide, so we fall back to one update covering the whole body.
-        // The prefix goes in front of comments directly before the body, so the
-        // `const $dd_rvN = ` assignment keeps annotations like `/* @__PURE__ */`
-        // next to the expression they mark.
+        const assignPrefix = aliasesExpressionBodySuperCall
+            ? `${rvVarName}=($dd_t=`
+            : `${rvVarName}=`;
+        const prefix = `{${probeDecl}try{return(${assignPrefix}`;
+        const returnArgs = getReturnArgs(rvVarName, bodyEnd);
+        let closeAssign = hasSequenceExpressionBody ? ')' : '';
+        if (aliasesExpressionBodySuperCall) {
+            closeAssign = hasSequenceExpressionBody ? '))' : ')';
+        }
+        const suffix = `${closeAssign},${probeVarName}?${probeVarName}(${returnArgs}):${rvVarName})}${catchBlock}}`;
+
+        // Anchor injected code to the original expression's location by editing
+        // the first boundary char and appending after the body. This avoids
+        // overwriting nested function instrumentation when a curried arrow's
+        // expression body ends at the inner function's closing brace.
+        // For a single-char body (e.g. `() => 1`) the two ranges would collide,
+        // so fall back to one update covering the whole body.
+        // The prefix goes in front of comments directly before the body so
+        // annotations like `/* @__PURE__ */` stay next to the expression they mark.
         if (bodyEnd - bodyPrefixStart >= 2) {
             const bodyPrefix = hasSequenceExpressionBody
                 ? `${prefix}(${code[bodyPrefixStart]}`
@@ -615,58 +880,67 @@ function injectInstrumentation(
         }
     } else {
         // Block body function
-        const preamble = [probeDecl, 'try {', `let ${rvVarName};`, entryCall]
-            .filter(Boolean)
-            .join('\n');
+        const preamble = `${probeDecl}try{`;
 
         // Wrap return statements BEFORE the boundary updates so that when
         // a semicolon-free final return shares its argEnd position with
         // bodyEnd - 1, the return suffix is appended to the preceding chunk
         // (its outro) and ends up before the postamble in the generated code.
         for (const ret of returns) {
-            const returnCaptureArgs = getReturnCaptureArgs(
-                entryArgs,
-                hasParams,
-                localVars,
-                ret.start,
-            );
-
             if (ret.argStart != null && ret.argEnd != null) {
-                // return EXPR; → return ($dd_rvN = EXPR, probe ? $dd_return(...) : $dd_rvN);
-                const assignmentPrefix = ret.hasSequenceExpressionArgument
-                    ? `(${rvVarName} = (`
-                    : `(${rvVarName} = `;
-                const assignmentSuffix = ret.hasSequenceExpressionArgument ? ')' : '';
-
-                s.appendLeft(ret.argStart, assignmentPrefix);
-                s.appendRight(
-                    ret.argEnd,
-                    `${assignmentSuffix}, ${probeVarName} ? $dd_return(${probeVarName}, ${rvVarName}, ${receiverArg}${returnCaptureArgs}) : ${rvVarName})`,
-                );
-            } else {
-                // return; → if (probe) $dd_return(...); return;
-                const returnReport = `if (${probeVarName}) $dd_return(${probeVarName}, undefined, ${receiverArg}${returnCaptureArgs}); `;
-                if (ret.isStatementBody) {
-                    // if (x) return; → if (x) { if (probe) $dd_return(...); return; }
-                    // Without the braces, only the report would stay conditional.
-                    s.appendLeft(ret.start, `{ ${returnReport}`);
-                    s.appendRight(ret.end, ' }');
+                if (ret.isAtomic) {
+                    const expr = code.slice(ret.argStart, ret.argEnd);
+                    const returnArgs = getReturnArgs(expr, ret.start);
+                    const leadingSpace =
+                        ret.argStart > 0 && /[\w$]/.test(code[ret.argStart - 1]) ? ' ' : '';
+                    s.update(
+                        ret.argStart,
+                        ret.argEnd,
+                        `${leadingSpace}${probeVarName}?${probeVarName}(${returnArgs}):${expr}`,
+                    );
                 } else {
-                    s.appendLeft(ret.start, returnReport);
+                    // return EXPR; → return ($dd_rvN=EXPR,$dd_p0?$dd_p0($dd_rvN,...):$dd_rvN);
+                    const assignmentPrefix = ret.hasSequenceExpressionArgument
+                        ? `(${rvVarName}=(`
+                        : `(${rvVarName}=`;
+                    const assignmentSuffix = ret.hasSequenceExpressionArgument ? ')' : '';
+                    const returnArgs = getReturnArgs(rvVarName, ret.start);
+
+                    s.appendLeft(ret.argStart, assignmentPrefix);
+                    s.appendRight(
+                        ret.argEnd,
+                        `${assignmentSuffix},${probeVarName}?${probeVarName}(${returnArgs}):${rvVarName})`,
+                    );
+                }
+            } else {
+                const returnArgs = getReturnArgs(undefined, ret.start);
+                if (supportsOptionalChaining) {
+                    // return; → return $dd_p0?.(...); (evaluates to undefined whether active or dormant,
+                    // so brace-less `if (x) return;` stays a single statement without extra `{ }`).
+                    const trailingSemicolon = code[ret.end - 1] === ';' ? '' : ';';
+                    s.appendLeft(
+                        ret.start + 6,
+                        ` ${probeVarName}?.(${returnArgs})${trailingSemicolon}`,
+                    );
+                } else {
+                    const returnReport = `if(${probeVarName})${probeVarName}(${returnArgs});`;
+                    if (ret.isStatementBody) {
+                        // if (x) return; → if (x) {if($dd_p0)$dd_p0(...);return;}
+                        s.appendLeft(ret.start, `{${returnReport}`);
+                        s.appendRight(ret.end, '}');
+                    } else {
+                        s.appendLeft(ret.start, returnReport);
+                    }
                 }
             }
         }
 
         // Wrap the boundary character (last directive char or the body's
         // opening `{`) with `<char><preamble>`. Editing through `update()`
-        // makes magic-string emit a source-map segment for every line of
-        // the new content, all anchored at that boundary char's location —
-        // so injected preamble lines map to the function's own line instead
-        // of to nothing.
+        // keeps injected tokens anchored at that boundary char's source location.
         //
-        // For directives, an additional leading newline keeps the preamble
-        // on its own line (the directive's trailing `;` already ends a
-        // statement, but its terminator stays on the directive's line).
+        // For directives, a leading newline keeps ASI intact when the directive
+        // has no trailing semicolon.
         if (directivesEnd != null) {
             const anchor = directivesEnd - 1;
             s.update(anchor, directivesEnd, `${code[anchor]}\n${preamble}`);
@@ -674,20 +948,16 @@ function injectInstrumentation(
             s.update(bodyStart, bodyStart + 1, `${code[bodyStart]}${preamble}`);
         }
 
-        // Build the postamble. The optional trailing-return helper is
-        // included here (rather than as a separate appendLeft) so that the
-        // single boundary update for `}` covers it; this keeps the trailing
-        // helper's source-map segment anchored to the closing brace too.
-        const trailingReturnCaptureArgs = getReturnCaptureArgs(
-            entryArgs,
-            hasParams,
-            localVars,
-            bodyEnd,
-        );
+        // Build the postamble. The optional trailing-return helper is included
+        // here so that the single boundary update for `}` anchors both it and
+        // the catch block to the closing brace.
+        const trailingReturnArgs = getReturnArgs(undefined, bodyEnd);
         const trailingReturn = target.needsTrailingReturn
-            ? `if (${probeVarName}) $dd_return(${probeVarName}, undefined, ${receiverArg}${trailingReturnCaptureArgs});\n`
+            ? supportsOptionalChaining
+                ? `;${probeVarName}?.(${trailingReturnArgs});`
+                : `;${probeVarName}&&${probeVarName}(${trailingReturnArgs});`
             : '';
-        const postamble = `\n${trailingReturn}} ${catchBlock}\n`;
+        const postamble = `${trailingReturn}}${catchBlock}`;
         s.update(bodyEnd - 1, bodyEnd, `${postamble}${code[bodyEnd - 1]}`);
     }
 }
@@ -700,7 +970,7 @@ function injectConstructorThisAlias(
     s.update(target.bodyStart, target.bodyStart + 1, `${code[target.bodyStart]}let $dd_t;`);
 
     for (const superCall of target.superCalls) {
-        s.appendLeft(superCall.start, '($dd_t = ');
+        s.appendLeft(superCall.start, '($dd_t=');
         s.appendLeft(superCall.end, ')');
     }
 }
@@ -813,6 +1083,10 @@ function getDerivedConstructor(
     return undefined;
 }
 
+/**
+ * The derived constructor whose `this` an arrow function reads through the `$dd_t` alias the
+ * constructor's body declares. Arrows in its parameters can't see the alias; see getThisSource.
+ */
 function getDerivedConstructorForLexicalThis(
     path: BabelPath,
     typesModule: BabelTypesModule,
@@ -821,11 +1095,12 @@ function getDerivedConstructorForLexicalThis(
         return undefined;
     }
 
+    let child: BabelTypes.Node = path.node;
     let current = path.parentPath;
     while (current) {
         const node = current.node;
         if (typesModule.isClassMethod(node) && node.kind === 'constructor') {
-            if (!isDerivedClassMethod(current, typesModule)) {
+            if (!isDerivedClassMethod(current, typesModule) || node.body !== child) {
                 return undefined;
             }
 
@@ -839,6 +1114,7 @@ function getDerivedConstructorForLexicalThis(
 
         if (typesModule.isFunction(node)) {
             if (typesModule.isArrowFunctionExpression(node)) {
+                child = node;
                 current = current.parentPath;
                 continue;
             }
@@ -846,10 +1122,117 @@ function getDerivedConstructorForLexicalThis(
             return undefined;
         }
 
+        child = node;
         current = current.parentPath;
     }
 
     return undefined;
+}
+
+/**
+ * What the hooks receive as the function's `this` when not omitted.
+ *
+ * Where `this` is known to be `undefined` (top-level ESM arrow functions, TypeScript namespace
+ * and enum bodies, and derived constructor parameters), callers omit `self` altogether so Rollup
+ * never warns THIS_IS_UNDEFINED or SOURCEMAP_ERROR, esbuild never rejects `this`, and the SDK
+ * defaults `self` to `undefined`. Inside derived class constructors, `$dd_t` holds the receiver
+ * aliased on `super()`.
+ */
+function getReceiverArg(useThisAlias: boolean): string {
+    return useThisAlias ? '$dd_t' : 'this';
+}
+
+/**
+ * Where a function's `this` comes from. Arrow functions inherit it from the code around them.
+ * - 'bound': the function binds it, or a function or class around it does.
+ * - 'top-level': the file's top-level `this`.
+ * - 'namespace-or-enum': the body of a TypeScript namespace or enum, where esbuild rejects
+ *   `this`. That includes the parameters of a function there, though they get its `this`.
+ * - 'derived-constructor-parameters': the parameters of a derived constructor. Reading `this`
+ *   there throws until `super()` returns, and the `$dd_t` alias its body declares for arrows in
+ *   it is out of scope.
+ */
+type ThisSource = 'bound' | 'top-level' | 'namespace-or-enum' | 'derived-constructor-parameters';
+
+function getThisSource(
+    path: BabelPath<BabelTypes.Function>,
+    typesModule: BabelTypesModule,
+): ThisSource {
+    if (!typesModule.isArrowFunctionExpression(path.node)) {
+        return 'bound';
+    }
+
+    let child: BabelTypes.Node = path.node;
+    // Parameters get the `this` of their function, but esbuild rejects it there wherever it
+    // rejects it around the function.
+    let isInParameters = false;
+    let current = path.parentPath;
+    while (current) {
+        const node = current.node;
+        if (typesModule.isProgram(node)) {
+            return isInParameters ? 'bound' : 'top-level';
+        }
+        if (typesModule.isTSModuleDeclaration(node) || typesModule.isTSEnumDeclaration(node)) {
+            return 'namespace-or-enum';
+        }
+        if (isParameterOf(node, child, typesModule)) {
+            // An arrow in the parameters of a function there gets the function's `this` instead.
+            if (
+                !isInParameters &&
+                typesModule.isClassMethod(node) &&
+                node.kind === 'constructor' &&
+                isDerivedClassMethod(current, typesModule)
+            ) {
+                return 'derived-constructor-parameters';
+            }
+            isInParameters = true;
+        } else if (bindsThisFor(node, child, typesModule)) {
+            return 'bound';
+        }
+
+        child = node;
+        current = current.parentPath;
+    }
+
+    return 'bound';
+}
+
+function isParameterOf(
+    node: BabelTypes.Node,
+    child: BabelTypes.Node,
+    typesModule: BabelTypesModule,
+): boolean {
+    return (
+        typesModule.isFunction(node) &&
+        !typesModule.isArrowFunctionExpression(node) &&
+        node.params.some((param) => param === child)
+    );
+}
+
+/**
+ * Whether the node binds the `this` of the code in its child node, apart from parameters.
+ *
+ * A function that isn't an arrow binds it in its body, and a class in its field initializers and
+ * static blocks. Computed member keys, member decorators and the `extends` clause get the `this`
+ * around the class.
+ */
+function bindsThisFor(
+    node: BabelTypes.Node,
+    child: BabelTypes.Node,
+    typesModule: BabelTypesModule,
+): boolean {
+    if (typesModule.isFunction(node)) {
+        return !typesModule.isArrowFunctionExpression(node) && node.body === child;
+    }
+    if (
+        typesModule.isClassProperty(node) ||
+        typesModule.isClassPrivateProperty(node) ||
+        typesModule.isClassAccessorProperty(node)
+    ) {
+        return node.value === child;
+    }
+
+    return typesModule.isStaticBlock(node);
 }
 
 function isSuperCallExpression(
@@ -872,23 +1255,40 @@ function isDerivedClassMethod(path: BabelPath, typesModule: BabelTypesModule): b
     );
 }
 
-function getReturnCaptureArgs(
-    entryArgs: string,
-    hasParams: boolean,
-    localVars: LocalVariableDeclaration[],
-    exitPosition: number,
+/**
+ * Format optional object-typed arguments (`args` followed by `self`), trimming trailing undefined
+ * entries and using `0` (1 byte) for omitted middle object slots instead of `void 0` (6 bytes).
+ */
+function formatZeroPlaceholderArgs(args: (string | undefined)[]): string {
+    let count = args.length;
+    while (count > 0 && args[count - 1] === undefined) {
+        count--;
+    }
+
+    const formatted: string[] = [];
+    for (let i = 0; i < count; i++) {
+        formatted.push(args[i] ?? '0');
+    }
+    return formatted.join(',');
+}
+
+/**
+ * Format arguments for the callable return handle `p(value?, frame?, self?)`.
+ * Only the `value` slot ever uses `void 0` (because `0` is a valid return value); `frame` is
+ * object-typed and uses `0` when omitted before `self`.
+ */
+function formatReturnArguments(
+    returnValue: string | undefined,
+    frame: string | undefined,
+    self: string | undefined,
 ): string {
-    const localsArg = getLocalCaptureArg(localVars, exitPosition);
-    if (hasParams && localsArg) {
-        return `, ${entryArgs}, ${localsArg}`;
+    if (frame === undefined && self === undefined) {
+        return returnValue ?? '';
     }
-    if (hasParams) {
-        return `, ${entryArgs}`;
+    if (self === undefined) {
+        return `${returnValue ?? 'void 0'},${frame}`;
     }
-    if (localsArg) {
-        return `, undefined, ${localsArg}`;
-    }
-    return '';
+    return `${returnValue ?? 'void 0'},${frame ?? '0'},${self}`;
 }
 
 function getLeadingWrapperParens(code: string, start: number, end: number): number[] {
@@ -948,11 +1348,12 @@ function collectWrapperParens(
     return parens;
 }
 
-function getLocalCaptureArg(
+function getExitFrameArg(
     localVars: LocalVariableDeclaration[],
+    reassignedParams: string[],
     exitPosition: number,
 ): string | undefined {
-    const availableLocals = localVars
+    const names = localVars
         .filter(
             ({ declarationEnd, temporalDeadZones }) =>
                 declarationEnd <= exitPosition &&
@@ -960,11 +1361,54 @@ function getLocalCaptureArg(
         )
         .map(({ name }) => name);
 
-    if (availableLocals.length === 0) {
+    if (reassignedParams.length > 0) {
+        names.push(...reassignedParams);
+    }
+
+    if (names.length === 0) {
         return undefined;
     }
 
-    return `{${availableLocals.join(', ')}}`;
+    return `{${names.join(',')}}`;
+}
+
+// Maximum source length of an atomic return expression that can be duplicated across the
+// `p ? p(expr) : expr` branches without bloating unminified code.
+const MAX_ATOMIC_RETURN_LENGTH = 20;
+
+function isAtomicReturnExpression(
+    node: BabelTypes.Expression,
+    typesModule: BabelTypesModule,
+): boolean {
+    if (node.start == null || node.end == null) {
+        return false;
+    }
+    if (node.end - node.start > MAX_ATOMIC_RETURN_LENGTH) {
+        return false;
+    }
+    if (
+        typesModule.isIdentifier(node) ||
+        typesModule.isBooleanLiteral(node) ||
+        typesModule.isNullLiteral(node) ||
+        typesModule.isThisExpression(node) ||
+        typesModule.isNumericLiteral(node)
+    ) {
+        return true;
+    }
+    if (typesModule.isUnaryExpression(node)) {
+        if (node.operator === 'void' && typesModule.isNumericLiteral(node.argument)) {
+            return true;
+        }
+        if (
+            (node.operator === '!' || node.operator === '-' || node.operator === '+') &&
+            (typesModule.isIdentifier(node.argument) ||
+                typesModule.isNumericLiteral(node.argument) ||
+                typesModule.isBooleanLiteral(node.argument))
+        ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function isInTemporalDeadZone(
@@ -990,12 +1434,19 @@ function collectReturnStatements(
             const argumentRange = stmt.argument
                 ? getReturnArgumentRange(code, stmt.argument, stmt.end!)
                 : undefined;
+            const isAtomic =
+                stmt.argument != null &&
+                argumentRange != null &&
+                argumentRange.start === stmt.argument.start &&
+                argumentRange.end === stmt.argument.end &&
+                isAtomicReturnExpression(stmt.argument, typesModule);
             returns.push({
                 start: stmt.start!,
                 end: stmt.end!,
                 argStart: argumentRange?.start,
                 argEnd: argumentRange?.end,
                 hasSequenceExpressionArgument: typesModule.isSequenceExpression(stmt.argument),
+                isAtomic,
                 isStatementBody,
             });
             continue;
@@ -1120,18 +1571,25 @@ function getReturnArgumentRange(
 }
 
 /**
- * Lightweight control-flow check: does this statement list guarantee a return
- * on every path? Handles direct returns and exhaustive if/else branches.
- * Conservatively returns false for loops, switch, try/catch, etc.
+ * Lightweight control-flow check: does this statement list guarantee an exit (return or throw)
+ * on every path so execution can never fall through to the end of the function body?
+ * Conservatively returns false for loops, switch, labeled blocks, etc.
  */
-function alwaysReturns(statements: BabelTypes.Statement[], typesModule: BabelTypesModule): boolean {
+function neverFallsThrough(
+    statements: BabelTypes.Statement[],
+    typesModule: BabelTypesModule,
+): boolean {
     if (statements.length === 0) {
         return false;
     }
     const last = statements[statements.length - 1];
 
-    if (typesModule.isReturnStatement(last)) {
+    if (typesModule.isReturnStatement(last) || typesModule.isThrowStatement(last)) {
         return true;
+    }
+
+    if (typesModule.isBlockStatement(last)) {
+        return neverFallsThrough(last.body, typesModule);
     }
 
     if (typesModule.isIfStatement(last) && last.alternate) {
@@ -1141,7 +1599,19 @@ function alwaysReturns(statements: BabelTypes.Statement[], typesModule: BabelTyp
         const alternate = typesModule.isBlockStatement(last.alternate)
             ? last.alternate.body
             : [last.alternate];
-        return alwaysReturns(consequent, typesModule) && alwaysReturns(alternate, typesModule);
+        return (
+            neverFallsThrough(consequent, typesModule) && neverFallsThrough(alternate, typesModule)
+        );
+    }
+
+    if (typesModule.isTryStatement(last)) {
+        if (last.finalizer && neverFallsThrough(last.finalizer.body, typesModule)) {
+            return true;
+        }
+        return (
+            neverFallsThrough(last.block.body, typesModule) &&
+            (!last.handler || neverFallsThrough(last.handler.body.body, typesModule))
+        );
     }
 
     return false;
@@ -1166,6 +1636,6 @@ function getFunctionKind(node: BabelTypes.Function, typesModule: BabelTypesModul
     return 'functionExpression';
 }
 
-function containsUnsupportedImports(code: string): boolean {
+export function containsUnsupportedImports(code: string): boolean {
     return /['"][^'"]*(?:@css-module:|\?worker\b|\?sprite\b|dynamic!)[^'"]*['"]/.test(code);
 }

@@ -10,8 +10,25 @@ import os from 'os';
 import path from 'path';
 
 import { formatCheckoutAlert } from './alert';
+import type { CheckoutRef } from './checkout';
 import { checkoutTarget, getCheckoutRef, resolveExistingCheckout } from './checkout';
-import { NETWORK_RETRY_DELAYS_MS, runCanary, StreamingCommandRunner } from './runner';
+import { fetchNpmPublishedAt, REGISTRY_HOLD_MS } from './registry-hold';
+import {
+    CanaryRegistryHoldError,
+    NETWORK_RETRY_DELAYS_MS,
+    runCanary,
+    StreamingCommandRunner,
+} from './runner';
+import {
+    DEFAULT_RUNTIME_CPU_THROTTLING,
+    DEFAULT_RUNTIME_LCP_SETTLE_MS,
+    DEFAULT_RUNTIME_MAX_WAIT_MS,
+    DEFAULT_RUNTIME_NETWORK,
+    DEFAULT_RUNTIME_REPETITIONS,
+    parseRuntimeSettings,
+} from './runtime-options';
+import type { RuntimeComparison } from './runtime';
+import { CHROME_PATH_ENV, findChrome } from './runtime';
 import { getCanaryTarget, getCanaryTargetNames } from './targets';
 import {
     DEFAULT_NODE_DIST_URL,
@@ -26,6 +43,8 @@ import type {
     CanaryTarget,
     InterruptSignal,
     MetricComparison,
+    RuntimeOptions,
+    RuntimeReport,
 } from './types';
 
 const SUPPORTED_TARGETS = getCanaryTargetNames().join(', ');
@@ -33,6 +52,12 @@ const REPORT_FILE = 'report.json';
 const LOGS_DIRECTORY = 'logs';
 const TOOLCHAIN_FILE = 'toolchain.env';
 const ALERT_FILE = 'slack-message.txt';
+// EX_TEMPFAIL: the run failed only because Datadog's npm mirror still holds back
+// new package versions. CI allows this exit code, so it doesn't alert.
+const REGISTRY_HOLD_EXIT_CODE = 75;
+
+const DAY_MS = 24 * 60 * 60 * 1_000;
+const REGISTRY_HOLD_DAYS = REGISTRY_HOLD_MS / DAY_MS;
 
 const getTargetOrThrow = (name: string): CanaryTarget => {
     const target = getCanaryTarget(name);
@@ -112,6 +137,74 @@ export const formatDelta = (
     )} (${sign}${formatter(absoluteDelta)}, ${percentage})`;
 };
 
+const formatRoundedMs = (value: number): string => {
+    return `${Math.round(value)} ms`;
+};
+
+const formatPercentage = (value: number): string => {
+    return `${value.toFixed(1)}%`;
+};
+
+const formatSigned = (value: number, formatter: (value: number) => string): string => {
+    const sign = value > 0 ? '+' : value < 0 ? '-' : '';
+    const magnitude = Math.abs(value);
+    return `${sign}${formatter(magnitude)}`;
+};
+
+export const formatRuntimeComparison = (
+    comparison: RuntimeComparison | null,
+    formatter: (value: number) => string,
+): string => {
+    if (!comparison) {
+        return 'n/a';
+    }
+    const control = formatter(comparison.control);
+    const instrumented = formatter(comparison.instrumented);
+    const delta = formatSigned(comparison.delta, formatter);
+    const percentage =
+        comparison.deltaPercent === null
+            ? 'n/a'
+            : formatSigned(comparison.deltaPercent, formatPercentage);
+    let interval = '';
+    if (comparison.deltaCi95Low !== null && comparison.deltaCi95High !== null) {
+        const low = formatSigned(comparison.deltaCi95Low, formatter);
+        const high = formatSigned(comparison.deltaCi95High, formatter);
+        interval = `, 95% CI ${low} to ${high}`;
+    }
+    return `${control} -> ${instrumented} (${delta}, ${percentage}${interval})`;
+};
+
+const RUNTIME_LINES = [
+    { label: 'FCP:        ', metric: 'fcpMs', formatter: formatRoundedMs },
+    { label: 'LCP:        ', metric: 'lcpMs', formatter: formatRoundedMs },
+    { label: 'script:     ', metric: 'scriptMs', formatter: formatRoundedMs },
+    { label: 'blocking:   ', metric: 'blockingBeforeLcpMs', formatter: formatRoundedMs },
+    { label: 'JS decoded: ', metric: 'jsDecodedBytes', formatter: formatBytes },
+] as const;
+
+const printRuntimeReport = (runtime: RuntimeReport): void => {
+    for (const phase of runtime.phases) {
+        console.log(`\n${phase.phase} in ${phase.browser.version}: control -> variant medians`);
+        for (const condition of phase.conditions) {
+            console.log(
+                `  ${condition.page}, ${condition.cache} cache, CPU ${condition.cpuThrottling}x`,
+            );
+            const loadCounts = condition.variants.map(
+                ({ failedLoads, loads, variant }) => `${variant} ${loads}/${loads + failedLoads}`,
+            );
+            console.log(`    loads without errors: ${loadCounts.join(', ')}`);
+            for (const comparison of condition.comparisons) {
+                console.log(`    ${comparison.variant}`);
+                for (const { formatter, label, metric } of RUNTIME_LINES) {
+                    const metricComparison = comparison.metrics[metric];
+                    const formatted = formatRuntimeComparison(metricComparison, formatter);
+                    console.log(`      ${label}${formatted}`);
+                }
+            }
+        }
+    }
+};
+
 const printReport = (report: CanaryReport): void => {
     console.log('\n[Canary] Live Debugger comparison');
     for (const phase of report.phases) {
@@ -123,6 +216,9 @@ const printReport = (report: CanaryReport): void => {
             console.log(`    raw JS:     ${formatDelta(comparison.rawBytes, formatBytes)}`);
             console.log(`    gzip JS:    ${formatDelta(comparison.gzipBytes, formatBytes)}`);
         }
+    }
+    if (report.runtime) {
+        printRuntimeReport(report.runtime);
     }
     console.log(`\n[Canary] JSON report: ${report.reportPath}`);
 };
@@ -137,6 +233,7 @@ class Canary extends Command {
         examples: [
             ['Run every phase for a target', '$0 canary <target>'],
             ['Run one target-defined phase', '$0 canary <target> --phase <phase>'],
+            ['Also compare page loads in headless Chrome', '$0 canary <target> --runtime'],
             [
                 'Run in CI on a fresh checkout from canary-checkout',
                 '$0 canary <target> --root <checkout> --install --no-cleanup --artifacts-dir <dir>',
@@ -171,8 +268,66 @@ class Canary extends Command {
         description: `Directory for ${REPORT_FILE} (unless --report is set), a log file per command in logs/canary/, and ${ALERT_FILE} when the run fails.`,
     });
 
+    runtime = Option.Boolean('--runtime', false, {
+        description:
+            'Also load each build in headless Chrome and compare page-load metrics, for targets with a runtime spec.',
+    });
+
+    runtimeChrome = Option.String('--runtime-chrome', {
+        description: `Chrome or Chromium executable. Defaults to ${CHROME_PATH_ENV}, then the first google-chrome, chromium or chrome on PATH.`,
+    });
+
+    runtimeRepetitions = Option.String('--runtime-repetitions', DEFAULT_RUNTIME_REPETITIONS, {
+        description: 'Loads of each variant per page, cache state and CPU rate. At least 3.',
+    });
+
+    runtimeCpuThrottling = Option.String(
+        '--runtime-cpu-throttling',
+        DEFAULT_RUNTIME_CPU_THROTTLING,
+        {
+            description:
+                'Comma-separated CPU slowdown factors, each its own condition, 1 for none.',
+        },
+    );
+
+    runtimeNetwork = Option.String('--runtime-network', DEFAULT_RUNTIME_NETWORK, {
+        description: 'Network throttling, "<download Mbps>:<upload Mbps>:<latency ms>" or "none".',
+    });
+
+    runtimeLcpSettleMs = Option.String('--runtime-lcp-settle-ms', DEFAULT_RUNTIME_LCP_SETTLE_MS, {
+        description: 'A load ends once no new LCP candidate has appeared for this long.',
+    });
+
+    runtimeMaxWaitMs = Option.String('--runtime-max-wait-ms', DEFAULT_RUNTIME_MAX_WAIT_MS, {
+        description: 'A load ends this long after navigation started at the latest.',
+    });
+
+    private async getRuntimeOptions(): Promise<RuntimeOptions | undefined> {
+        if (!this.runtime) {
+            return undefined;
+        }
+        try {
+            const settings = parseRuntimeSettings({
+                cpuThrottling: this.runtimeCpuThrottling,
+                lcpSettleMs: this.runtimeLcpSettleMs,
+                maxWaitMs: this.runtimeMaxWaitMs,
+                network: this.runtimeNetwork,
+                repetitions: this.runtimeRepetitions,
+            });
+            const chromePath = await findChrome({
+                env: process.env,
+                explicitPath: this.runtimeChrome,
+            });
+            return { chromePath, settings };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new UsageError(message);
+        }
+    }
+
     async execute(): Promise<number> {
         const target = getTargetOrThrow(this.targetName);
+        const runtime = await this.getRuntimeOptions();
         const root = path.resolve(this.root ?? target.getDefaultRoot());
         const artifactsReportPath = this.artifactsDirectory
             ? path.resolve(this.artifactsDirectory, REPORT_FILE)
@@ -187,9 +342,11 @@ class Canary extends Command {
         const alertLinks = getAlertLinks();
         const alert = alertPath ? { path: alertPath, links: alertLinks } : undefined;
         let interruption: InterruptSignal | undefined;
+        const abortController = new AbortController();
         const handleSignal = (signal: InterruptSignal): void => {
             interruption = signal;
             commandRunner.cancel(signal);
+            abortController.abort(signal);
         };
         const handleInterrupt = (): void => handleSignal('SIGINT');
         const handleTermination = (): void => handleSignal('SIGTERM');
@@ -198,9 +355,11 @@ class Canary extends Command {
 
         try {
             const report = await runCanary({
+                abortSignal: abortController.signal,
                 alert,
                 buildPluginsRoot: ROOT,
                 cleanup: this.cleanup,
+                getPublishedAt: fetchNpmPublishedAt,
                 install: this.install,
                 networkRetryDelaysMs: NETWORK_RETRY_DELAYS_MS,
                 phaseSelection: this.phase,
@@ -208,6 +367,7 @@ class Canary extends Command {
                 root,
                 runCommand: commandRunner.run,
                 runId,
+                runtime,
                 target,
             });
             printReport(report);
@@ -221,6 +381,9 @@ class Canary extends Command {
             }
             if (interruption === 'SIGTERM') {
                 return 143;
+            }
+            if (error instanceof CanaryRegistryHoldError) {
+                return REGISTRY_HOLD_EXIT_CODE;
             }
             return 1;
         } finally {
@@ -237,9 +400,12 @@ class CanaryCheckout extends Command {
         category: 'Verification',
         description: "Fetch a canary target's checkout and resolve its toolchain.",
         details: `
-            Fetches one commit of the target's repository into an empty directory: the tip
-            of its tracked branch, its temporary pin, or --ref. Set GH_TOKEN to read private
-            repositories.
+            Fetches the target's repository into an empty directory and checks out its
+            temporary pin or --ref as is. Otherwise, it follows the first parents of the
+            target's tracked branch back to the newest commit that is at least
+            ${REGISTRY_HOLD_DAYS} days old: newer commits can pin package versions that
+            Datadog's npm mirror still holds back.
+            Pass the branch with --ref for its tip. Set GH_TOKEN to read private repositories.
 
             Then resolves the Node.js version and package manager the checkout declares,
             prints them, and writes them to ${TOOLCHAIN_FILE} in --artifacts-dir.
@@ -279,7 +445,8 @@ class CanaryCheckout extends Command {
     });
 
     ref = Option.String('--ref', {
-        description: "Branch or full commit SHA to use instead of the target's branch or pin.",
+        description:
+            "Branch or full commit SHA to check out as is, instead of the target's branch or pin.",
     });
 
     artifactsDirectory = Option.String('--artifacts-dir', {
@@ -292,7 +459,11 @@ class CanaryCheckout extends Command {
             throw new UsageError('--ref and --existing cannot be combined.');
         }
         const root = path.resolve(this.root);
-        const ref = this.existing ? 'HEAD' : getCheckoutRef(target.repository, this.ref);
+        const now = new Date();
+        const checkoutRef: CheckoutRef = this.existing
+            ? { ref: 'HEAD', committedBefore: undefined }
+            : getCheckoutRef(target.repository, this.ref, now);
+        const { committedBefore, ref } = checkoutRef;
         const pin = target.repository.pin;
         if (pin && !this.ref && !this.existing) {
             this.context.stdout.write(
@@ -308,6 +479,7 @@ class CanaryCheckout extends Command {
             const commit = this.existing
                 ? await resolveExistingCheckout({ root, runCommand: commandRunner.run })
                 : await checkoutTarget({
+                      committedBefore,
                       networkRetryDelaysMs: NETWORK_RETRY_DELAYS_MS,
                       ref,
                       repository: target.repository,
@@ -325,6 +497,12 @@ class CanaryCheckout extends Command {
                 ? `Using the existing ${target.repository.name} checkout at ${commit}.`
                 : `Checked out ${target.repository.name} ${ref} at ${commit}.`;
             this.context.stdout.write(`\n[Canary] ${checkoutMessage}\n`);
+            if (committedBefore) {
+                const cutoff = committedBefore.toISOString();
+                this.context.stdout.write(
+                    `[Canary] It's the newest commit from before ${cutoff}. Newer commits can pin package versions that Datadog's npm mirror still holds back. For the tip, pass --ref ${ref}, or set CANARY_TARGET_REF in build-plugins-ci.\n`,
+                );
+            }
             this.context.stdout.write(
                 `[Canary] Node.js ${toolchain.node.version} comes from ${toolchain.node.source}.\n`,
             );

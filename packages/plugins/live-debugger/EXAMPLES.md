@@ -6,9 +6,11 @@ plugin's [How it works](./README.md#how-it-works) section.
 
 A few conventions used throughout:
 
--   The injected globals (`$dd_probes`, `$dd_entry`, `$dd_return`, `$dd_throw`) are provided by the Browser Debugger SDK at runtime — see [Runtime requirements](./README.md#runtime-requirements).
--   The per-function locals carry a numeric suffix (`$dd_p0`, `$dd_rv0`); the index increments for each instrumented function in a file.
--   The captured-arguments object literal (e.g. `{a, b}`) is inlined directly at each probe-guarded call site and is only emitted when the function has parameters. It is built lazily — inside the `if (probe)` / `probe ? ` guards — so dormant calls allocate nothing.
+-   The injected globals (`$dd`, and `$dc` with [Exception Replay](#exception-replay)) are provided by the Browser Debugger SDK at runtime — see [Runtime requirements](./README.md#runtime-requirements).
+-   `globalThis.$dd?.<id>` and `globalThis.$dc?.<id>` use the function's 12-character identifier ID (see [Function IDs](#function-ids)).
+-   Examples show the default ES2020 optional-chaining output (`?.`); on build targets that don't preserve optional chaining, the plugin emits an equivalent ES2015 `&&` fallback.
+-   The per-function locals carry a numeric suffix (`$dd_p0`, and `$dd_rv0` only when a non-atomic return expression needs a temporary); the index increments for each instrumented function in a file.
+-   The captured-arguments object literal (e.g. `{a, b}`) is passed to `globalThis.$dd?.<id>?.(...)` when the function has parameters, and is evaluated only when a probe is active for that function so dormant calls allocate nothing. Exit hooks only receive reassigned parameters again (merged with in-scope locals into one `frame` object; see [Reassigned parameters](#reassigned-parameters)).
 -   Indentation below is reformatted for readability; the real output preserves the original source layout.
 
 ## Table of content <!-- #omit in toc -->
@@ -24,19 +26,22 @@ A few conventions used throughout:
 -   [Multiple returns](#multiple-returns)
 -   [Exhaustive if and else returns](#exhaustive-if-and-else-returns)
 -   [Returns before a local declaration](#returns-before-a-local-declaration)
+-   [Reassigned parameters](#reassigned-parameters)
 -   [Functions inside a derived class constructor](#functions-inside-a-derived-class-constructor)
 -   [Arrow inside a super call argument](#arrow-inside-a-super-call-argument)
 -   [Arrow whose body is a super call](#arrow-whose-body-is-a-super-call)
 -   [Function expressions keep their own this](#function-expressions-keep-their-own-this)
+-   [Arrows at the top level of an ES module](#arrows-at-the-top-level-of-an-es-module)
+-   [Exception Replay](#exception-replay)
 -   [Function IDs](#function-ids)
 -   [What is not instrumented](#what-is-not-instrumented)
 <!-- #toc -->
 
 ## Block-body function
 
-The most common shape: parameters, a local variable, and an explicit `return`. The return is
-rewritten so the original value is captured (`$dd_rv0`) and reported only when a probe is active.
-In-scope locals (here, `sum`) are captured in the final argument to `$dd_return`.
+The most common shape: parameters, a local variable, and an explicit `return`. Because `sum` is an
+atomic identifier, no `$dd_rv0` temporary is needed; the value is passed directly to the callable
+invocation handle `$dd_p0` alongside in-scope locals (`{sum}`).
 
 ```js
 // Before
@@ -47,20 +52,18 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;add');
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {a, b});
         const sum = a + b;
-        return ($dd_rv0 = sum, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {a, b}, {sum}) : $dd_rv0);
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {a, b}); throw $dd_e; }
+        return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
 
 ## Arrow function with expression body
 
-An arrow with an expression body is rewritten into a block body. The original expression is
-assigned to `$dd_rv0` so it can be reported and then returned.
+An arrow with a non-atomic expression body is rewritten into a block body. The original expression
+is assigned to `$dd_rv0` so it is evaluated once, reported when a probe is active, and returned.
 
 ```js
 // Before
@@ -68,13 +71,10 @@ const double = (x) => x * 2;
 
 // After
 const double = (x) => {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;double');
+    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.({x}, this), $dd_rv0;
     try {
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {x});
-        const $dd_rv0 = x * 2;
-        if ($dd_p0) $dd_return($dd_p0, $dd_rv0, this, {x});
-        return $dd_rv0;
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {x}); throw $dd_e; }
+        return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 };
 ```
 
@@ -89,20 +89,16 @@ const getObj = (x) => ({key: x});
 
 // After
 const getObj = (x) => {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;getObj');
+    let $dd_p0 = globalThis.$dd?.U45GEOujVmKx?.({x}, this), $dd_rv0;
     try {
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {x});
-        const $dd_rv0 = {key: x};
-        if ($dd_p0) $dd_return($dd_p0, $dd_rv0, this, {x});
-        return $dd_rv0;
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {x}); throw $dd_e; }
+        return ($dd_rv0 = {key: x}, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 };
 ```
 
 ## Function with no parameters
 
-With no parameters, no arguments object is generated and the receiver (`this`) is passed without
-one.
+With no parameters, `0` is passed as a placeholder for `args` before the receiver (`this`).
 
 ```js
 // Before
@@ -112,19 +108,18 @@ function getTime() {
 
 // After
 function getTime() {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;getTime');
+    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this), $dd_rv0;
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this);
-        return ($dd_rv0 = Date.now(), $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this) : $dd_rv0);
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this); throw $dd_e; }
+        return ($dd_rv0 = Date.now(), $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
 
 ## Function with no parameters but local variables
 
-When there are no parameters but there are locals to capture, the arguments slot is filled with
-`undefined` so the captured locals (`{now}`) line up as the trailing argument.
+When there are no parameters but there are locals to capture, entry still passes `0` for `args`,
+and the captured locals (`{now}`) follow the return value. Because `now` is an atomic identifier,
+no `$dd_rv0` temporary is emitted.
 
 ```js
 // Before
@@ -135,20 +130,18 @@ function getTime() {
 
 // After
 function getTime() {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;getTime');
+    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this);
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this);
         const now = Date.now();
-        return ($dd_rv0 = now, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, undefined, {now}) : $dd_rv0);
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this); throw $dd_e; }
+        return $dd_p0 ? $dd_p0(now, {now}) : now;
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
 
 ## Function with no return value
 
-A function that never returns a value still reports its exit: a trailing
-`$dd_return(..., undefined, ...)` is injected before the closing brace.
+A function that never returns a value still reports its exit: a trailing `$dd_p0?.()` call is
+injected before the closing brace.
 
 ```js
 // Before
@@ -158,20 +151,18 @@ function log(msg) {
 
 // After
 function log(msg) {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;log');
+    let $dd_p0 = globalThis.$dd?.U45GEFn5bUCG?.({msg}, this);
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {msg});
         console.log(msg);
-        if ($dd_p0) $dd_return($dd_p0, undefined, this, {msg});
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {msg}); throw $dd_e; }
+        $dd_p0?.();
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
 
 ## Bare return and early exit
 
-A bare `return;` (no argument) is preceded by an explicit `$dd_return(..., undefined, ...)`. A
-trailing report is also added for the implicit fall-through exit.
+A bare `return;` (no argument) is rewritten to `return $dd_p0?.();` (which evaluates to `undefined`
+whether active or dormant). A trailing report is also added for the implicit fall-through exit.
 
 ```js
 // Before
@@ -184,61 +175,58 @@ function earlyExit(x) {
 
 // After
 function earlyExit(x) {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;earlyExit');
+    let $dd_p0 = globalThis.$dd?.U45GEkcoJpRv?.({x}, this);
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {x});
         if (!x) {
-            if ($dd_p0) $dd_return($dd_p0, undefined, this, {x});
-            return;
+            return $dd_p0?.();
         }
         console.log(x);
-        if ($dd_p0) $dd_return($dd_p0, undefined, this, {x});
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {x}); throw $dd_e; }
+        $dd_p0?.();
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
 
-When the bare `return;` is the brace-less body of an `if`, `else`, or loop, the report and the
-`return` are wrapped in braces, so the return stays conditional:
+Because `return $dd_p0?.();` stays a single statement, a brace-less `if (!x) return;` doesn't need
+extra braces in ES2020 mode:
 
 ```js
 // Before
 if (!x) return;
 
 // After
-if (!x) { if ($dd_p0) $dd_return($dd_p0, undefined, this, {x}); return; }
+if (!x) return $dd_p0?.();
 ```
 
 ## Multiple returns
 
-Every `return` statement is wrapped independently.
+Every `return` statement is wrapped independently. Non-atomic return expressions (like `x * -1`) use
+`$dd_rv0`, while atomic identifiers (like `x`) skip it.
 
 ```js
 // Before
 function abs(x) {
     if (x < 0) {
-        return -x;
+        return x * -1;
     }
     return x;
 }
 
 // After
 function abs(x) {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;abs');
+    let $dd_p0 = globalThis.$dd?.U45GECZWZ5Lk?.({x}, this), $dd_rv0;
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {x});
         if (x < 0) {
-            return ($dd_rv0 = -x, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {x}) : $dd_rv0);
+            return ($dd_rv0 = x * -1, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
         }
-        return ($dd_rv0 = x, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {x}) : $dd_rv0);
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {x}); throw $dd_e; }
+        return $dd_p0 ? $dd_p0(x) : x;
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
 
 ## Exhaustive if and else returns
 
-When control-flow analysis proves every path returns, no trailing `$dd_return` is appended.
+When control-flow analysis proves every path returns or throws, no trailing `$dd_p0?.()` is
+appended. Numeric literals (`1`, `-1`) are atomic, so no `$dd_rv0` temporary is emitted.
 
 ```js
 // Before
@@ -252,16 +240,14 @@ function sign(x) {
 
 // After
 function sign(x) {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;sign');
+    let $dd_p0 = globalThis.$dd?.U45GEJNmO5lc?.({x}, this);
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {x});
         if (x > 0) {
-            return ($dd_rv0 = 1, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {x}) : $dd_rv0);
+            return $dd_p0 ? $dd_p0(1) : 1;
         } else {
-            return ($dd_rv0 = -1, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {x}) : $dd_rv0);
+            return $dd_p0 ? $dd_p0(-1) : -1;
         }
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {x}); throw $dd_e; }
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
 
@@ -283,16 +269,43 @@ function f(flag) {
 
 // After
 function f(flag) {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;f');
+    let $dd_p0 = globalThis.$dd?.U45GEuYzAPjh?.({flag}, this);
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {flag});
         if (flag) {
-            return ($dd_rv0 = 1, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {flag}) : $dd_rv0);
+            return $dd_p0 ? $dd_p0(1) : 1;
         }
         const later = 2;
-        return ($dd_rv0 = later, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {flag}, {later}) : $dd_rv0);
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {flag}); throw $dd_e; }
+        return $dd_p0 ? $dd_p0(later, {later}) : later;
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
+}
+```
+
+## Reassigned parameters
+
+When a function may give a parameter a new value, only the reassigned parameters are included in
+the exit `frame` object (alongside any in-scope locals) and passed to `$ddt`. The SDK partitions
+`frame` keys against the entry arguments so the snapshot shows their updated values at exit. Any
+assignment to a parameter counts, including in a nested function; any mention of `arguments` or
+`eval` includes all parameters at exit.
+
+```js
+// Before
+function clamp(value, max) {
+    if (value > max) {
+        value = max;
+    }
+    return value;
+}
+
+// After
+function clamp(value, max) {
+    let $dd_p0 = globalThis.$dd?.U45GEaEzzEai?.({value, max}, this);
+    try {
+        if (value > max) {
+            value = max;
+        }
+        return $dd_p0 ? $dd_p0(value, {value}) : value;
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, {value}), $dd_e; }
 }
 ```
 
@@ -302,7 +315,9 @@ In a derived constructor (a class that `extends` another), `this` is not availab
 `super()` has run. For functions defined in that scope, the plugin cannot reference `this`
 directly for the receiver. Instead it declares a `$dd_t` alias at the top of the constructor,
 captures the receiver by wrapping the `super(...)` call as `($dd_t = super(...))`, and uses
-`$dd_t` instead of `this` in the instrumentation.
+`$dd_t` instead of `this` in the instrumentation. Because `$dd_t` is only set once `super()`
+returns, the exit hooks get it again, as their last argument (with `0` placeholders for omitted
+arguments before it).
 
 The constructor itself is never instrumented (see [What is not instrumented](#what-is-not-instrumented)),
 and the user's own `this.props` inside the function body is left untouched — only the receiver
@@ -323,13 +338,10 @@ class Button extends Component {
     constructor(props) {
         let $dd_t;
         const handleClick = () => {
-            let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/Button.js;Button.constructor/handleClick');
+            let $dd_p0 = globalThis.$dd?.U45GEOf0aHZR?.(0, $dd_t), $dd_rv0;
             try {
-                if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, $dd_t);
-                const $dd_rv0 = this.props.onClick();
-                if ($dd_p0) $dd_return($dd_p0, $dd_rv0, $dd_t);
-                return $dd_rv0;
-            } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, $dd_t); throw $dd_e; }
+                return ($dd_rv0 = this.props.onClick(), $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
+            } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
         };
         ($dd_t = super(props));
         this.handleClick = handleClick;
@@ -340,8 +352,8 @@ class Button extends Component {
 ## Arrow inside a super call argument
 
 An arrow nested in the `super(...)` argument is instrumented with the `$dd_t` receiver, and the
-surrounding `super(...)` call is wrapped to capture the receiver. This arrow is anonymous, so its
-ID names it `<anonymous>` (see [Function IDs](#function-ids)).
+surrounding `super(...)` call is wrapped to capture the receiver. This arrow is anonymous, so the
+symbols name it `<anonymous>`.
 
 ```js
 // Before
@@ -356,13 +368,10 @@ class Widget extends Base {
     constructor(items) {
         let $dd_t;
         ($dd_t = super(items.map((x) => {
-            let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/widget.js;Widget.constructor/<anonymous>');
+            let $dd_p0 = globalThis.$dd?.U45GETYBl6ma?.({x}, $dd_t), $dd_rv0;
             try {
-                if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, $dd_t, {x});
-                const $dd_rv0 = x * 2;
-                if ($dd_p0) $dd_return($dd_p0, $dd_rv0, $dd_t, {x});
-                return $dd_rv0;
-            } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, $dd_t, {x}); throw $dd_e; }
+                return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
+            } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
         })));
     }
 }
@@ -371,7 +380,7 @@ class Widget extends Base {
 ## Arrow whose body is a super call
 
 When the arrow's own expression body is the `super(...)` call, the receiver capture is folded
-into the return-value assignment: `const $dd_rv0 = ($dd_t = super(args));`.
+into the return-value assignment: `$dd_rv0 = ($dd_t = super(args))`.
 
 ```js
 // Before
@@ -387,13 +396,10 @@ class Widget extends Base {
     constructor(args) {
         let $dd_t;
         const init = () => {
-            let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/widget.js;Widget.constructor/init');
+            let $dd_p0 = globalThis.$dd?.U45GEzIiQhnx?.(0, $dd_t), $dd_rv0;
             try {
-                if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, $dd_t);
-                const $dd_rv0 = ($dd_t = super(args));
-                if ($dd_p0) $dd_return($dd_p0, $dd_rv0, $dd_t);
-                return $dd_rv0;
-            } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, $dd_t); throw $dd_e; }
+                return ($dd_rv0 = ($dd_t = super(args)), $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
+            } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
         };
         init();
     }
@@ -419,54 +425,88 @@ class Widget extends Base {
 class Widget extends Base {
     constructor(items) {
         const double = function(x) {
-            let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/widget.js;Widget.constructor/double');
+            let $dd_p0 = globalThis.$dd?.U45GEi2YPBce?.({x}, this), $dd_rv0;
             try {
-                let $dd_rv0;
-                if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {x});
-                return ($dd_rv0 = x * 2, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {x}) : $dd_rv0);
-            } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {x}); throw $dd_e; }
+                return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
+            } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
         };
         super(items.map(double));
     }
 }
 ```
 
-## Function IDs
+## Arrows at the top level of an ES module
 
-A function's ID is the path of its file, relative to the git repository root, followed by `;`
-and the function's qualified name. Without a git repository, the path is relative to the build
-root instead.
-
-The qualified name is the function's own name, prefixed by the qualified name of the closest
-named function or class around it: `<class>.` for methods and class properties, `<function>/`
-otherwise. Getters and setters end with `:get` and `:set`, and functions without a name are
-`<anonymous>`. Anonymous functions and classes don't prefix the names of the functions inside
-them, and neither do object literals. For example, in `src/cart.js`:
-
-| Function | ID |
-| --- | --- |
-| `function add() {}` | `src/cart.js;add` |
-| `total` in `class Cart { total() {} }` | `src/cart.js;Cart.total` |
-| The `size` getter in `class Cart { get size() {} }` | `src/cart.js;Cart.size:get` |
-| The arrow in `class Cart { handler = () => {} }` | `src/cart.js;Cart.handler` |
-| The callback in `function doubleAll(xs) { return xs.map((x) => x * 2); }` | `src/cart.js;doubleAll/<anonymous>` |
-| `open` in `function make() { return class Box { open() {} }; }` | `src/cart.js;make/Box.open` |
-
-When several functions of a file have the same qualified name, such as two callbacks in the same
-function, the second one gets `#1`, the third one `#2`, and so on, in source order:
+Rollup and Vite warn about `this` at the top level of a module, where it's `undefined`. In their
+builds, arrow functions there omit the trailing `self` argument instead of passing `this`.
+Files without module syntax, such as `import` or `export`, keep `this`, as do modules where
+Rollup's `context` or `moduleContext` option gives it another value.
 
 ```js
-function load() {
-    // src/cart.js;load/<anonymous>
-    fetchItems().then((items) => render(items));
-    // src/cart.js;load/<anonymous>#1
-    fetchPrices().then((prices) => render(prices));
+// Before
+export const double = (x) => x * 2;
+
+// After
+export const double = (x) => {
+    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.({x}), $dd_rv0;
+    try {
+        return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
+};
+```
+
+## Exception Replay
+
+With [`exceptionReplay`](./README.md#livedebuggerexceptionreplay), the catch block calls
+`globalThis.$dc?.<id>` instead of `$dd_p0?.$ddt`. It runs for every exception that leaves the
+function, whether or not a probe is active, so it receives the error, invocation handle, full
+arguments, and `this`, and forwards the exception to any active probe on the handle. The rest of
+the instrumentation is the same as without Exception Replay.
+
+```js
+// Before
+function add(a, b) {
+    const sum = a + b;
+    return sum;
+}
+
+// After
+function add(a, b) {
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+    try {
+        const sum = a + b;
+        return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
+    } catch ($dd_e) { throw globalThis.$dc?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
 }
 ```
 
-IDs don't depend on line numbers, so a function keeps its ID when the code around it changes. It
-gets a new ID when it's renamed, when it moves to another file, function, or class, or when a
-function with the same qualified name is added before it.
+A function without parameters passes `0` in place of the arguments:
+
+```js
+// Before
+function getTime() {
+    return Date.now();
+}
+
+// After
+function getTime() {
+    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this), $dd_rv0;
+    try {
+        return ($dd_rv0 = Date.now(), $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
+    } catch ($dd_e) { throw globalThis.$dc?.U45GErsNGaSH?.($dd_e, $dd_p0, 0, this), $dd_e; }
+}
+```
+
+## Function IDs
+
+`globalThis.$dd?.<id>` and `globalThis.$dc?.<id>` use the function's ID as a property name. It's
+opaque: the [symbols](./README.md#symbol-upload) that the plugin uploads say which function each
+ID stands for, in which file and on which lines.
+
+A function keeps its ID across builds when the code around it changes, because the ID doesn't
+depend on line numbers. It gets a new ID when it's renamed, or moved to another file, function,
+or class. It can also get a new one when a function with the same name, or another anonymous
+function, is added before it in the same scope.
 
 ## What is not instrumented
 
@@ -474,5 +514,5 @@ Some functions are skipped regardless of the before/after patterns above:
 
 -   **Generators** (`function*`) and **class constructors** are always skipped — see [Skipped function types](./README.md#skipped-function-types).
 -   Functions marked with the `// @dd-no-instrumentation` comment when [`honorSkipComments`](./README.md#livedebuggerhonorskipcomments) is enabled.
--   Function kinds excluded via [`liveDebugger.functionTypes`](./README.md#livedebuggerfunctiontypes), and anonymous functions when [`liveDebugger.namedOnly`](./README.md#livedebuggernamedonly) is `true`.
+-   Function kinds excluded via [`liveDebugger.functionTypes`](./README.md#livedebuggerfunctiontypes), anonymous functions when [`liveDebugger.namedOnly`](./README.md#livedebuggernamedonly) is `true`, small functions below [`liveDebugger.minFunctionSize`](./README.md#livedebuggerminfunctionsize), and non-exported functions beyond [`liveDebugger.exportedOnly`](./README.md#livedebuggerexportedonly).
 -   Whole files are skipped before parsing when they contain no function syntax, or when they reference unsupported virtual imports (for example `?worker`, `?sprite`, `@css-module:`, or `dynamic!` specifiers).

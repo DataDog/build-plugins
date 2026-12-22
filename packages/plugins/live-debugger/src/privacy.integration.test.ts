@@ -13,6 +13,8 @@ import { originalPositionFor, TraceMap } from '@jridgewell/trace-mapping';
 import path from 'path';
 import { runInNewContext } from 'vm';
 
+import { hashFunctionId } from './transform/functionId';
+
 // Two modules of the fixture call function declarations of columns.js while it
 // waits on its own imports: registry.js through a three-module cycle, and
 // mobile.js through a barrel re-exporting it.
@@ -62,14 +64,11 @@ type CircularProject = {
 };
 
 type ProbeEvent = { hook: 'entry' | 'return' | 'throw'; functionId: string };
-type ProbeHandle = { functionId: string };
+type ProbeHandle = ((value?: unknown) => unknown) & { $ddt: () => void };
 type BundleGlobals = {
     circularProject?: CircularProject;
     $DD_A_Q?: string[][];
-    $dd_probes?: (functionId: string) => ProbeHandle;
-    $dd_entry?: (handle: ProbeHandle) => ProbeHandle;
-    $dd_return?: (handle: ProbeHandle, value: unknown) => unknown;
-    $dd_throw?: (handle: ProbeHandle) => void;
+    $dd?: Record<string, () => ProbeHandle>;
 };
 
 const workingDirs: Record<Variant, Partial<Record<Target, string>>> = {
@@ -130,18 +129,27 @@ const summarize = (project: CircularProject) => {
 
 // Stand-in for the Browser Debugger SDK with an active probe on every function.
 const recordProbes = (globals: BundleGlobals, events: ProbeEvent[]) => {
-    globals.$dd_probes = (functionId) => ({ functionId });
-    globals.$dd_entry = (handle) => {
-        events.push({ hook: 'entry', functionId: handle.functionId });
-        return handle;
-    };
-    globals.$dd_return = (handle, value) => {
-        events.push({ hook: 'return', functionId: handle.functionId });
-        return value;
-    };
-    globals.$dd_throw = (handle) => {
-        events.push({ hook: 'throw', functionId: handle.functionId });
-    };
+    globals.$dd = new global.Proxy<Record<string, () => ProbeHandle>>(
+        {},
+        {
+            get: (_, prop) => {
+                if (typeof prop !== 'string') {
+                    return undefined;
+                }
+                return () => {
+                    events.push({ hook: 'entry', functionId: prop });
+                    const handle: ProbeHandle = (value) => {
+                        events.push({ hook: 'return', functionId: prop });
+                        return value;
+                    };
+                    handle.$ddt = () => {
+                        events.push({ hook: 'throw', functionId: prop });
+                    };
+                    return handle;
+                };
+            },
+        },
+    );
 };
 
 const getProbeEvents = (variant: Variant, target: Target) => {
@@ -239,10 +247,7 @@ describe('Live Debugger with RUM privacy', () => {
         test('Should capture probes with the same function IDs as without privacy.', () => {
             const liveDebuggerEvents = getProbeEvents('liveDebugger', target);
             const combinedEvents = getProbeEvents('combined', target);
-            const functionId = (name: string) => {
-                const functionIdPattern = new RegExp(`;${name}$`);
-                return expect.stringMatching(functionIdPattern);
-            };
+            const functionId = (name: string) => hashFunctionId(`${COLUMNS_FILE};${name}`);
 
             expect(liveDebuggerEvents.loadEvents).toEqual(
                 expect.arrayContaining([
@@ -275,7 +280,8 @@ describe('Live Debugger with RUM privacy', () => {
             const sourceMap = readFileSync(`${bundlePath}.map`);
             const traceMap = new TraceMap(sourceMap);
 
-            const functionIdIndex = code.indexOf(`${COLUMNS_FILE};getColumnTitle`);
+            const functionId = hashFunctionId(`${COLUMNS_FILE};getColumnTitle`);
+            const functionIdIndex = code.indexOf(functionId);
             const linesBefore = code.slice(0, functionIdIndex).split('\n');
             const original = originalPositionFor(traceMap, {
                 line: linesBefore.length,

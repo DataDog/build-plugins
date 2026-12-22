@@ -18,12 +18,26 @@ export interface BabelPath<T extends t.Node = t.Node> {
 }
 
 /**
+ * Minimal Babel `Binding` interface, using only `@babel/types`-based `BabelPath`.
+ */
+export interface BabelBinding {
+    kind: string;
+    path: BabelPath;
+    constantViolations: readonly object[];
+    referencePaths: readonly BabelPath[];
+}
+
+/**
  * Minimal Babel `Scope` interface, for the same reason as `BabelPath`.
  */
 export interface BabelScope {
     // The binding `name` resolves to from this scope, or undefined when it
     // resolves to a global.
-    getBinding(name: string): object | undefined;
+    getBinding(name: string): BabelBinding | undefined;
+    // The binding this scope itself declares for `name`, if any. Its constant
+    // violations are the places that assign it after its declaration, and its
+    // reference paths are the places that read it.
+    getOwnBinding(name: string): BabelBinding | undefined;
 }
 
 /**

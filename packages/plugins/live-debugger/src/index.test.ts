@@ -4,13 +4,14 @@
 
 import type { ChunkInfo, OptionsWithDefaults } from '@dd/core/types';
 import { InjectPosition } from '@dd/core/types';
-import { getContextMock, getGetPluginsArg } from '@dd/tests/_jest/helpers/mocks';
+import { getContextMock, getGetPluginsArg, getMockLogger } from '@dd/tests/_jest/helpers/mocks';
 import type { UnpluginBuildContext, UnpluginContext } from 'unplugin';
 
-import { DEFAULT_FILE_EXTENSIONS, PLUGIN_NAME } from './constants';
-import { getLiveDebuggerPlugin, getPlugins } from './index';
+import { DEFAULT_FILE_EXTENSIONS, PLUGIN_NAME, UNINSTRUMENTED_FUNCTIONS_KEY } from './constants';
+import { getLiveDebuggerPlugin, getPlugins, helpers } from './index';
 import { getRuntimeBootstrap } from './runtime-bootstrap';
-import type { LiveDebuggerOptionsWithDefaults } from './types';
+import type { LiveDebuggerOptions, LiveDebuggerOptionsWithDefaults } from './types';
+import { validateOptions } from './validate';
 
 const makeOptions = (
     overrides: Partial<LiveDebuggerOptionsWithDefaults> = {},
@@ -25,6 +26,8 @@ const makeOptions = (
     honorSkipComments: false,
     functionTypes: undefined,
     namedOnly: false,
+    minFunctionSize: 0,
+    exportedOnlyDepth: undefined,
     decorators: 'legacy',
     exceptionReplay: false,
     ...overrides,
@@ -127,7 +130,7 @@ describe('getLiveDebuggerPlugin', () => {
 
                 // The first file WITH functions should still be instrumented
                 const result = handler('function f() { return 1; }', '/src/utils.ts');
-                expect(result?.code).toContain('$dd_probes');
+                expect(result?.code).toContain('globalThis.$dd');
             });
         });
 
@@ -161,12 +164,91 @@ describe('getLiveDebuggerPlugin', () => {
 
                 // First file with functions — within limit
                 const result1 = handler('function f() { return 1; }', '/src/a.ts');
-                expect(result1?.code).toContain('$dd_probes');
+                expect(result1?.code).toContain('globalThis.$dd');
 
                 // Second file with functions — exceeds limit, left unchanged
                 const result2 = handler('function g() { return 2; }', '/src/b.ts');
                 expect(result2).toBeNull();
             });
+        });
+    });
+
+    describe('exportedOnly', () => {
+        it('should skip files without export syntax before parsing', () => {
+            const contextWithLogger = getContextMock({
+                buildRoot: '/',
+                getLogger: jest.fn(() => mockLog),
+            });
+            const makeTransform = (exportedOnlyDepth: number | undefined) => {
+                const { handler } = getTransformHook(
+                    getLiveDebuggerPlugin(makeOptions({ exportedOnlyDepth }), contextWithLogger),
+                );
+                return (code: string, id: string) => handler.call(mockBuildContext, code, id);
+            };
+
+            // Without exportedOnly, unparseable JS attempts parsing and logs an error.
+            expect(makeTransform(undefined)('function broken( {', '/src/internal.ts')).toBeNull();
+            expect(mockLog.error).toHaveBeenCalledTimes(1);
+
+            mockLog.error.mockClear();
+
+            // With exportedOnly enabled, the HAS_EXPORT_SYNTAX fast-path skips parsing altogether.
+            expect(makeTransform(0)('function broken( {', '/src/internal.ts')).toBeNull();
+            expect(mockLog.error).not.toHaveBeenCalled();
+        });
+
+        it('should pass exportedOnlyDepth through to the transform handler', () => {
+            const code = [
+                'function helper(x) { return x + 1; }',
+                'export function entry(x) { return helper(x); }',
+            ].join('\n');
+
+            const depth0 = getHandler(makeOptions({ exportedOnlyDepth: 0 }))(code, '/src/api.ts');
+            const depth1 = getHandler(makeOptions({ exportedOnlyDepth: 1 }))(code, '/src/api.ts');
+
+            expect(depth0?.code.match(/globalThis\.\$dd\?\./g)).toHaveLength(1);
+            expect(depth1?.code.match(/globalThis\.\$dd\?\./g)).toHaveLength(2);
+        });
+
+        it('should still collect uninstrumented symbols for files without exports when symbol collection is enabled', () => {
+            const buildInfo: Record<string, unknown> = {};
+            const webpackBuildContext: UnpluginBuildContext & UnpluginContext = {
+                ...mockBuildContext,
+                getNativeBuildContext: () =>
+                    ({
+                        framework: 'webpack',
+                        loaderContext: { _module: { buildInfo } },
+                    }) as unknown as ReturnType<
+                        NonNullable<UnpluginBuildContext['getNativeBuildContext']>
+                    >,
+            };
+            const uploadContext = getContextMock({
+                buildRoot: '/',
+                auth: { apiKey: 'test-key', site: 'datadoghq.com' },
+            });
+            const plugin = getLiveDebuggerPlugin(
+                makeOptions({
+                    exportedOnlyDepth: 0,
+                    service: 'shop',
+                    version: '1.0.0',
+                    enableGit: true,
+                }),
+                uploadContext,
+            );
+            const { handler } = getTransformHook(plugin);
+
+            const result = handler.call(
+                webpackBuildContext,
+                'function internalOnly() { return 1; }',
+                '/src/internal.ts',
+            );
+
+            expect(result).toBeNull();
+            expect(buildInfo[UNINSTRUMENTED_FUNCTIONS_KEY]).toEqual([
+                expect.objectContaining({
+                    readableId: 'src/internal.ts;internalOnly',
+                }),
+            ]);
         });
     });
 
@@ -182,7 +264,7 @@ describe('getLiveDebuggerPlugin', () => {
             const handler = getHandler(makeOptions({ include: [/\.tsx?$/] }));
             const code = 'function f() { return 1; }';
 
-            expect(handler(code, '/src/utils.ts')?.code).toContain('$dd_probes');
+            expect(handler(code, '/src/utils.ts')?.code).toContain('globalThis.$dd');
         });
 
         it.each(DEFAULT_FILE_EXTENSIONS)(
@@ -191,7 +273,7 @@ describe('getLiveDebuggerPlugin', () => {
                 const handler = getHandler(makeOptions({ include: [], exclude: [] }));
                 const code = 'function f() { return 1; }';
 
-                expect(handler(code, `/src/utils${extension}`)?.code).toContain('$dd_probes');
+                expect(handler(code, `/src/utils${extension}`)?.code).toContain('globalThis.$dd');
             },
         );
 
@@ -205,7 +287,7 @@ describe('getLiveDebuggerPlugin', () => {
             const code = 'function f() { return 1; }';
 
             expect(handler(code, '/project/src/styles.css')).toBeNull();
-            expect(handler(code, '/project/src/utils.ts')?.code).toContain('$dd_probes');
+            expect(handler(code, '/project/src/utils.ts')?.code).toContain('globalThis.$dd');
         });
 
         it('should process a custom file extension', () => {
@@ -218,7 +300,7 @@ describe('getLiveDebuggerPlugin', () => {
             );
             const code = 'function f() { return 1; }';
 
-            expect(handler(code, '/project/src/component.vue')?.code).toContain('$dd_probes');
+            expect(handler(code, '/project/src/component.vue')?.code).toContain('globalThis.$dd');
             expect(handler(code, '/project/src/utils.ts')).toBeNull();
         });
 
@@ -232,7 +314,7 @@ describe('getLiveDebuggerPlugin', () => {
             );
             const code = 'function f() { return 1; }';
 
-            expect(handler(code, '/project/src/anything.xyz')?.code).toContain('$dd_probes');
+            expect(handler(code, '/project/src/anything.xyz')?.code).toContain('globalThis.$dd');
         });
 
         it('should match file extensions case-insensitively before an ID query', () => {
@@ -240,7 +322,7 @@ describe('getLiveDebuggerPlugin', () => {
             const code = 'function f() { return 1; }';
 
             expect(handler(code, '/src/component.TSX?loader=transformed')?.code).toContain(
-                '$dd_probes',
+                'globalThis.$dd',
             );
         });
 
@@ -261,7 +343,7 @@ describe('getLiveDebuggerPlugin', () => {
             const code = 'function f() { return 1; }';
             const projectRoot = process.cwd();
 
-            expect(handler(code, `${projectRoot}/src/utils.ts`)?.code).toContain('$dd_probes');
+            expect(handler(code, `${projectRoot}/src/utils.ts`)?.code).toContain('globalThis.$dd');
             expect(handler(code, `${projectRoot}/vendor/lib.ts`)).toBeNull();
         });
 
@@ -275,9 +357,103 @@ describe('getLiveDebuggerPlugin', () => {
             const code = 'function f() { return 1; }';
             const projectRoot = process.cwd();
 
-            expect(handler(code, `${projectRoot}/src/utils.ts`)?.code).toContain('$dd_probes');
+            expect(handler(code, `${projectRoot}/src/utils.ts`)?.code).toContain('globalThis.$dd');
             expect(handler(code, `${projectRoot}/vendor/lib.ts`)).toBeNull();
         });
+    });
+
+    describe('top-level this', () => {
+        // Rollup and Vite builds are covered in sourcemap.integration.test.ts.
+        it("should pass this when neither Rollup's nor Vite's buildStart has run", () => {
+            const handler = getHandler(makeOptions({ include: [], exclude: [] }));
+            const result = handler('export const double = (x) => x * 2;', '/src/utils.js');
+
+            expect(result?.code).toContain('?.({x},this)');
+        });
+    });
+
+    describe('optional-chaining target detection', () => {
+        const sampleCode = 'function f(x) { return x + 1; }';
+
+        it('should fall back to ES2015 syntax when esbuild disables optional-chain via supported', () => {
+            const plugin = getLiveDebuggerPlugin(
+                makeOptions({ include: [], exclude: [] }),
+                getContextMock({ buildRoot: '/', getLogger: jest.fn(() => mockLog) }),
+            );
+            plugin.esbuild?.setup?.({
+                initialOptions: { target: 'es2020', supported: { 'optional-chain': false } },
+                onStart: jest.fn(),
+                onEnd: jest.fn(),
+            } as never);
+            const { handler } = getTransformHook(plugin);
+            const result = handler.call(mockBuildContext, sampleCode, '/src/a.js') as {
+                code: string;
+            };
+
+            expect(result.code).toContain('globalThis.$dd&&$dd.');
+            expect(result.code).not.toContain('?.');
+        });
+
+        it('should fall back to ES2015 syntax when Vite esbuild disables optional-chain via supported', () => {
+            const plugin = getLiveDebuggerPlugin(
+                makeOptions({ include: [], exclude: [] }),
+                getContextMock({ buildRoot: '/', getLogger: jest.fn(() => mockLog) }),
+            );
+            const configResolved = plugin.vite?.configResolved;
+            const fn =
+                typeof configResolved === 'function' ? configResolved : configResolved?.handler;
+            fn?.call(
+                {} as never,
+                {
+                    command: 'build',
+                    build: { target: 'es2020' },
+                    esbuild: { supported: { 'optional-chain': false } },
+                } as never,
+            );
+            const { handler } = getTransformHook(plugin);
+            const result = handler.call(mockBuildContext, sampleCode, '/src/a.js') as {
+                code: string;
+            };
+
+            expect(result.code).toContain('globalThis.$dd&&$dd.');
+            expect(result.code).not.toContain('?.');
+        });
+
+        it.each(['webpack', 'rspack'] as const)(
+            'should read %s output.environment.optionalChaining after defaults are applied in afterEnvironment',
+            (bundler) => {
+                const plugin = getLiveDebuggerPlugin(
+                    makeOptions({ include: [], exclude: [] }),
+                    getContextMock({ buildRoot: '/', getLogger: jest.fn(() => mockLog) }),
+                );
+                let afterEnvironmentCb: (() => void) | undefined;
+                const options: { output?: { environment?: { optionalChaining?: boolean } } } = {};
+                plugin[bundler]?.({
+                    options,
+                    hooks: {
+                        afterEnvironment: {
+                            tap: (_name: string, cb: () => void) => {
+                                afterEnvironmentCb = cb;
+                            },
+                        },
+                        compilation: { tap: jest.fn() },
+                        afterEmit: { tapPromise: jest.fn() },
+                    },
+                } as never);
+
+                // Simulate applyWebpackOptionsDefaults / applyRspackOptionsDefaults setting optionalChaining = false
+                options.output = { environment: { optionalChaining: false } };
+                afterEnvironmentCb?.();
+
+                const { handler } = getTransformHook(plugin);
+                const result = handler.call(mockBuildContext, sampleCode, '/src/a.js') as {
+                    code: string;
+                };
+
+                expect(result.code).toContain('globalThis.$dd&&$dd.');
+                expect(result.code).not.toContain('?.');
+            },
+        );
     });
 
     describe('source-map composition', () => {
@@ -342,9 +518,9 @@ describe('getLiveDebuggerPlugin', () => {
             expect(result.map).toBeDefined();
 
             const lines = result.code.split('\n');
-            const entryLineIndex = lines.findIndex((line) => line.includes('$dd_entry($dd_p'));
+            const entryLineIndex = lines.findIndex((line) => line.includes('globalThis.$dd?.'));
             expect(entryLineIndex).toBeGreaterThan(-1);
-            const entryColumn = lines[entryLineIndex].indexOf('$dd_entry');
+            const entryColumn = lines[entryLineIndex].indexOf('globalThis.$dd?.');
 
             const { originalPositionFor, TraceMap } = await import('@jridgewell/trace-mapping');
             const traceMap = new TraceMap(
@@ -564,5 +740,66 @@ describe('getPlugins', () => {
         const expectedBootstrap = getRuntimeBootstrap(expected)(chunk);
 
         expect(injectedBootstrap).toBe(expectedBootstrap);
+    });
+});
+
+describe('helpers', () => {
+    const code = 'function f() { return 1; }';
+
+    const cases: {
+        description: string;
+        liveDebugger: LiveDebuggerOptions;
+        // Whether each file ID gets instrumented.
+        expected: Record<string, boolean>;
+    }[] = [
+        {
+            description: 'keep the default exclude patterns when a pattern is added to them',
+            liveDebugger: { exclude: [...helpers.exclude, /\/vendor\//] },
+            expected: {
+                '/project/src/app.ts': true,
+                '/project/vendor/lib.ts': false,
+                '/project/node_modules/dep/index.js': false,
+            },
+        },
+        {
+            description: 'drop the default exclude patterns when exclude replaces them',
+            liveDebugger: { exclude: [/\/vendor\//] },
+            expected: {
+                '/project/src/app.ts': true,
+                '/project/vendor/lib.ts': false,
+                '/project/node_modules/dep/index.js': true,
+            },
+        },
+        {
+            description: 'keep the default file extensions when an extension is added to them',
+            liveDebugger: { fileExtensions: [...helpers.fileExtensions, '.vue'] },
+            expected: {
+                '/project/src/App.vue': true,
+                '/project/src/app.tsx': true,
+            },
+        },
+        {
+            description: 'drop the default file extensions when fileExtensions replaces them',
+            liveDebugger: { fileExtensions: ['.vue'] },
+            expected: {
+                '/project/src/App.vue': true,
+                '/project/src/app.tsx': false,
+            },
+        },
+    ];
+
+    test.each(cases)('should $description', ({ liveDebugger, expected }) => {
+        const options = validateOptions({ liveDebugger }, getMockLogger());
+        const handler = getHandler(options);
+        const ids = Object.keys(expected);
+        const results = ids.map((id) => [id, handler(code, id) !== null]);
+        const instrumented = Object.fromEntries(results);
+
+        expect(instrumented).toEqual(expected);
+    });
+
+    it('should not let consumers change the defaults', () => {
+        expect(Object.isFrozen(helpers.exclude)).toBe(true);
+        expect(Object.isFrozen(helpers.fileExtensions)).toBe(true);
     });
 });

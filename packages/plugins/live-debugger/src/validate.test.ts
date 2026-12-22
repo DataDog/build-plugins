@@ -6,6 +6,7 @@ import type { BuildMetadata, Options } from '@dd/core/types';
 import { getMockLogger } from '@dd/tests/_jest/helpers/mocks';
 
 import { DEFAULT_FILE_EXTENSIONS, PLUGIN_NAME } from './constants';
+import { helpers } from './index';
 import type { LiveDebuggerOptions, LiveDebuggerOptionsWithDefaults } from './types';
 import { validateOptions } from './validate';
 
@@ -43,6 +44,8 @@ describe('validateOptions', () => {
                     honorSkipComments: true,
                     functionTypes: undefined,
                     namedOnly: false,
+                    minFunctionSize: 0,
+                    exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -61,6 +64,8 @@ describe('validateOptions', () => {
                     honorSkipComments: true,
                     functionTypes: undefined,
                     namedOnly: false,
+                    minFunctionSize: 0,
+                    exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -79,6 +84,8 @@ describe('validateOptions', () => {
                     honorSkipComments: true,
                     functionTypes: undefined,
                     namedOnly: false,
+                    minFunctionSize: 0,
+                    exportedOnlyDepth: undefined,
                     decorators: 'legacy',
                     exceptionReplay: false,
                 } satisfies LiveDebuggerOptionsWithDefaults,
@@ -175,9 +182,14 @@ describe('validateOptions', () => {
             expect(validateOptions(input, mockLogger).enableGit).toBe(expected);
         });
 
-        it('should apply all default exclude patterns', () => {
+        it('should apply the default exclude patterns that helpers exports', () => {
             const result = validateOptions(makeConfig({}), mockLogger);
-            expect(result.exclude).toHaveLength(9);
+            expect(result.exclude).toEqual(helpers.exclude);
+        });
+
+        it('should apply the default file extensions that helpers exports', () => {
+            const result = validateOptions(makeConfig({}), mockLogger);
+            expect(result.fileExtensions).toEqual(helpers.fileExtensions);
         });
     });
 
@@ -277,6 +289,41 @@ describe('validateOptions', () => {
                 description: 'accept namedOnly as false',
                 input: makeConfig({ namedOnly: false }),
                 expected: expect.objectContaining({ namedOnly: false }),
+            },
+            {
+                description: 'accept minFunctionSize as 0',
+                input: makeConfig({ minFunctionSize: 0 }),
+                expected: expect.objectContaining({ minFunctionSize: 0 }),
+            },
+            {
+                description: 'accept minFunctionSize as a positive integer',
+                input: makeConfig({ minFunctionSize: 20 }),
+                expected: expect.objectContaining({ minFunctionSize: 20 }),
+            },
+            {
+                description: 'accept exportedOnly as false',
+                input: makeConfig({ exportedOnly: false }),
+                expected: expect.objectContaining({ exportedOnlyDepth: undefined }),
+            },
+            {
+                description: 'accept exportedOnly as true (depth 0)',
+                input: makeConfig({ exportedOnly: true }),
+                expected: expect.objectContaining({ exportedOnlyDepth: 0 }),
+            },
+            {
+                description: 'accept exportedOnly as empty object (defaults to depth 0)',
+                input: makeConfig({ exportedOnly: {} }),
+                expected: expect.objectContaining({ exportedOnlyDepth: 0 }),
+            },
+            {
+                description: 'accept exportedOnly with depth 0',
+                input: makeConfig({ exportedOnly: { depth: 0 } }),
+                expected: expect.objectContaining({ exportedOnlyDepth: 0 }),
+            },
+            {
+                description: 'accept exportedOnly with a positive integer depth',
+                input: makeConfig({ exportedOnly: { depth: 2 } }),
+                expected: expect.objectContaining({ exportedOnlyDepth: 2 }),
             },
             {
                 description: 'accept exceptionReplay as true',
@@ -468,6 +515,115 @@ describe('validateOptions', () => {
             );
             expect(mockError).toHaveBeenCalledWith(
                 expect.stringMatching(/namedOnly.*must be a boolean/),
+            );
+        });
+    });
+
+    describe('invalid minFunctionSize', () => {
+        const cases = [
+            {
+                description: 'reject minFunctionSize when negative',
+                input: makeInvalidConfig({ minFunctionSize: -1 }),
+            },
+            {
+                description: 'reject minFunctionSize when a float',
+                input: makeInvalidConfig({ minFunctionSize: 12.5 }),
+            },
+            {
+                description: 'reject minFunctionSize when NaN',
+                input: makeInvalidConfig({ minFunctionSize: Number.NaN }),
+            },
+            {
+                description: 'reject minFunctionSize when Infinity',
+                input: makeInvalidConfig({ minFunctionSize: Number.POSITIVE_INFINITY }),
+            },
+            {
+                description: 'reject minFunctionSize when not a number',
+                input: makeInvalidConfig({ minFunctionSize: '20' }),
+            },
+        ];
+
+        test.each(cases)('should $description', ({ input }) => {
+            expect(() => validateOptions(input, mockLogger)).toThrow(
+                `Invalid configuration for ${PLUGIN_NAME}.`,
+            );
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/minFunctionSize.*must be a non-negative integer/),
+            );
+        });
+    });
+
+    describe('invalid exportedOnly', () => {
+        const typeCases = [
+            {
+                description: 'reject exportedOnly when a number',
+                input: makeInvalidConfig({ exportedOnly: 1 }),
+            },
+            {
+                description: 'reject exportedOnly when a string',
+                input: makeInvalidConfig({ exportedOnly: 'true' }),
+            },
+            {
+                description: 'reject exportedOnly when null',
+                input: makeInvalidConfig({ exportedOnly: null }),
+            },
+            {
+                description: 'reject exportedOnly when an array',
+                input: makeInvalidConfig({ exportedOnly: [] }),
+            },
+            {
+                description: 'reject exportedOnly when a non-plain object',
+                input: makeInvalidConfig({ exportedOnly: new Date() }),
+            },
+        ];
+
+        test.each(typeCases)('should $description', ({ input }) => {
+            expect(() => validateOptions(input, mockLogger)).toThrow(
+                `Invalid configuration for ${PLUGIN_NAME}.`,
+            );
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/exportedOnly.*must be a boolean or an object/),
+            );
+        });
+
+        const depthCases = [
+            {
+                description: 'reject exportedOnly.depth when negative',
+                input: makeInvalidConfig({ exportedOnly: { depth: -1 } }),
+            },
+            {
+                description: 'reject exportedOnly.depth when fractional',
+                input: makeInvalidConfig({ exportedOnly: { depth: 1.5 } }),
+            },
+            {
+                description: 'reject exportedOnly.depth when NaN',
+                input: makeInvalidConfig({ exportedOnly: { depth: Number.NaN } }),
+            },
+            {
+                description: 'reject exportedOnly.depth when Infinity',
+                input: makeInvalidConfig({ exportedOnly: { depth: Number.POSITIVE_INFINITY } }),
+            },
+            {
+                description: 'reject exportedOnly.depth when not a number',
+                input: makeInvalidConfig({ exportedOnly: { depth: '1' } }),
+            },
+        ];
+
+        test.each(depthCases)('should $description', ({ input }) => {
+            expect(() => validateOptions(input, mockLogger)).toThrow(
+                `Invalid configuration for ${PLUGIN_NAME}.`,
+            );
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/exportedOnly\.depth.*must be a non-negative integer/),
+            );
+        });
+
+        it('should reject exportedOnly with unknown option keys', () => {
+            expect(() =>
+                validateOptions(makeInvalidConfig({ exportedOnly: { maxDepth: 2 } }), mockLogger),
+            ).toThrow(`Invalid configuration for ${PLUGIN_NAME}.`);
+            expect(mockError).toHaveBeenCalledWith(
+                expect.stringMatching(/exportedOnly.*unknown option\(s\): maxDepth/),
             );
         });
     });

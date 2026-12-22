@@ -1,0 +1,85 @@
+// Unless explicitly stated otherwise all files in this repository are licensed under the MIT License.
+// This product includes software developed at Datadog (https://www.datadoghq.com/).
+// Copyright 2019-Present Datadog, Inc.
+
+import type {
+    WorkerBootstrapData,
+    WorkerRequestMessage,
+    WorkerResponseMessage,
+} from '@dd/core/helpers/workerPool';
+import { bootstrapWorkerRequire } from '@dd/core/helpers/workerPool';
+import { parentPort, workerData } from 'worker_threads';
+
+import type { TraceMappingRuntime } from '../symbol-table/trace-range';
+
+import { setTransformRequire } from './index';
+import type {
+    InstrumentFileResult,
+    LiveDebuggerWorkerInitData,
+    LiveDebuggerWorkerTask,
+    RemappingFn,
+} from './instrumentFile';
+import { instrumentFile } from './instrumentFile';
+
+if (!parentPort) {
+    throw new Error('live-debugger-worker must be executed inside a worker_threads Worker');
+}
+
+const data = workerData as WorkerBootstrapData<LiveDebuggerWorkerInitData>;
+const workerRequire = bootstrapWorkerRequire(data);
+setTransformRequire(workerRequire);
+
+const remappingMod = workerRequire('@jridgewell/remapping') as
+    | RemappingFn
+    | { default: RemappingFn };
+const remapping = typeof remappingMod === 'function' ? remappingMod : remappingMod.default;
+
+const isTraceMappingRuntime = (value: unknown): value is TraceMappingRuntime => {
+    if (typeof value !== 'object' || value === null) {
+        return false;
+    }
+    const TraceMapCtor: unknown = Reflect.get(value, 'TraceMap');
+    const decodedMappingsFn: unknown = Reflect.get(value, 'decodedMappings');
+    const traceSegmentFn: unknown = Reflect.get(value, 'traceSegment');
+    return (
+        typeof TraceMapCtor === 'function' &&
+        typeof decodedMappingsFn === 'function' &&
+        typeof traceSegmentFn === 'function'
+    );
+};
+
+const loadTraceMapping = (): TraceMappingRuntime => {
+    const mod: unknown = workerRequire('@jridgewell/trace-mapping');
+    if (!isTraceMappingRuntime(mod)) {
+        throw new Error('Failed to load @jridgewell/trace-mapping in live-debugger worker');
+    }
+    return mod;
+};
+
+const traceMapping = loadTraceMapping();
+const initData = data.initData;
+
+parentPort.on('message', (message: WorkerRequestMessage<LiveDebuggerWorkerTask>) => {
+    const { taskId, payload } = message;
+    try {
+        const result = instrumentFile(payload, initData, remapping, traceMapping);
+        const response: WorkerResponseMessage<InstrumentFileResult> = {
+            taskId,
+            ok: true,
+            result,
+        };
+        parentPort!.postMessage(response);
+    } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error));
+        const response: WorkerResponseMessage<InstrumentFileResult> = {
+            taskId,
+            ok: false,
+            error: {
+                message: err.message,
+                name: err.name,
+                stack: err.stack,
+            },
+        };
+        parentPort!.postMessage(response);
+    }
+});

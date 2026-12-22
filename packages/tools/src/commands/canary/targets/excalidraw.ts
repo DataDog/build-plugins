@@ -6,31 +6,37 @@ import { existsSync, outputFile, readFile, rm } from '@dd/core/helpers/fs';
 import { ROOT } from '@dd/tools/constants';
 import path from 'path';
 
+import type { LiveDebuggerExpectations } from '../assertions/live-debugger';
 import { assertLiveDebuggerBuildOutput } from '../assertions/live-debugger';
 import { getTargetCommandEnvironment } from '../environment';
 import { readFiles, readJsonObject, restoreSnapshots } from '../files';
+import {
+    assertInstrumentedArtifacts,
+    getLiveDebuggerBuildEnvironment,
+    hasDependency,
+    packPublishedPlugin,
+} from '../published-plugin';
 import { CanaryCommandError, runCheckedCommand } from '../runner';
+import { BLOCK_EXTERNAL_HOSTS_FLAG } from '../runtime';
 import type {
     ArtifactSpec,
     CanaryPhase,
     CanaryTarget,
     CanaryVariant,
     CommandSpec,
+    InstrumentedVariant,
+    RuntimeSpec,
     TargetSetupContext,
 } from '../types';
-import {
-    assertViteArtifacts,
-    getCanaryViteConfig,
-    getViteBuildEnvironment,
-    hasDependency,
-    packVitePlugin,
-    VITE_PACKAGE,
-} from '../vite-plugin';
+import { getCanaryViteConfig, VITE_PACKAGE } from '../vite-plugin';
 
 const TARGET_ID = 'excalidraw';
 const EXCALIDRAW_PACKAGE_NAME = 'excalidraw-monorepo';
 const EXCALIDRAW_PACKAGE_JSON = 'package.json';
-const EXCALIDRAW_LOCKFILE = 'yarn.lock';
+const EXCALIDRAW_LOCKFILE = 'pnpm-lock.yaml';
+// When pnpm saves new dependencies, it can also update settings in the workspace
+// file, such as catalogs, so cleanup restores it with the lockfile.
+const EXCALIDRAW_WORKSPACE = 'pnpm-workspace.yaml';
 const EXCALIDRAW_DEPENDENCIES = 'node_modules';
 const APP_DIRECTORY = 'excalidraw-app';
 const APP_CONFIG = 'vite.config.mts';
@@ -38,6 +44,12 @@ const CANARY_CONFIG = 'vite.config.live-debugger-canary.mjs';
 const CANARY_OUTPUT_DIRECTORY = 'build/live-debugger-canary';
 const JAVASCRIPT_PATTERNS = ['**/*.js'];
 const PHASE_ID = 'app';
+
+// Excalidraw's Vite config emits source maps.
+const LIVE_DEBUGGER_EXPECTATIONS: LiveDebuggerExpectations = {
+    exceptionReplay: false,
+    sourceMaps: true,
+};
 
 // Live Debugger instrumentation pushes the main chunk past the app's service-worker
 // precache limit, which vite-plugin-pwa reports as a build error. Downgrading it to a
@@ -66,18 +78,51 @@ const getOutputDirectory = (variant: CanaryVariant): string => {
     return `${CANARY_OUTPUT_DIRECTORY}/${PHASE_ID}/${variant}`;
 };
 
-const getArtifactSpec = (root: string, variant: CanaryVariant): ArtifactSpec => {
+const getOutputRoot = (root: string, variant: CanaryVariant): string => {
     const outputDirectory = getOutputDirectory(variant);
+    return path.resolve(root, APP_DIRECTORY, outputDirectory);
+};
+
+// Next to the variant's output directory.
+const getSymbolsPath = (root: string, variant: InstrumentedVariant): string => {
+    return path.resolve(
+        root,
+        APP_DIRECTORY,
+        CANARY_OUTPUT_DIRECTORY,
+        PHASE_ID,
+        `${variant}-symbols.json`,
+    );
+};
+
+const getArtifactSpec = (root: string, variant: CanaryVariant): ArtifactSpec => {
+    const outputRoot = getOutputRoot(root, variant);
     return {
-        roots: [path.resolve(root, APP_DIRECTORY, outputDirectory)],
+        roots: [outputRoot],
         patterns: JAVASCRIPT_PATTERNS,
     };
+};
+
+// The app's start page with an empty scene, which shows the welcome screen.
+// excalidraw.com caches its fonts for a year too. The page's fonts and services
+// live on other hosts, which the runtime step blocks: the app falls back to
+// system fonts and works offline.
+const RUNTIME_SPEC: RuntimeSpec = {
+    getServeRoot: getOutputRoot,
+    immutablePaths: /^\/assets\/|\.woff2$/,
+    pages: [
+        {
+            id: 'home',
+            path: '/',
+            readySelector: 'canvas.excalidraw__canvas.interactive',
+        },
+    ],
+    chromeFlags: [BLOCK_EXTERNAL_HOSTS_FLAG],
 };
 
 const getBuildCommand = (root: string, variant: CanaryVariant): CommandSpec => {
     const outputDirectory = getOutputDirectory(variant);
     return {
-        command: 'yarn',
+        command: 'pnpm',
         args: [
             'build:app',
             '--config',
@@ -87,7 +132,7 @@ const getBuildCommand = (root: string, variant: CanaryVariant): CommandSpec => {
             '--emptyOutDir',
         ],
         cwd: path.resolve(root, APP_DIRECTORY),
-        env: getViteBuildEnvironment(variant),
+        env: getLiveDebuggerBuildEnvironment(variant),
         label: `${PHASE_ID} ${variant} build`,
     };
 };
@@ -99,15 +144,21 @@ export const createExcalidrawPhase = (): CanaryPhase => {
         localPackages: [VITE_PACKAGE],
         getArtifactSpec,
         getBuildCommand,
-        assertBuildOutput: assertLiveDebuggerBuildOutput,
-        assertArtifacts: assertViteArtifacts,
+        assertBuildOutput: (result, variant) => {
+            assertLiveDebuggerBuildOutput(result, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        assertArtifacts: async (filePaths, variant) => {
+            await assertInstrumentedArtifacts(filePaths, variant, LIVE_DEBUGGER_EXPECTATIONS);
+        },
+        getSymbolsPath,
+        runtime: RUNTIME_SPEC,
     };
 };
 
 const installExcalidraw = async ({ root, runCommand }: TargetSetupContext): Promise<void> => {
     const targetEnvironment = getTargetCommandEnvironment(process.env);
     const installSpec: CommandSpec = {
-        command: 'yarn',
+        command: 'pnpm',
         args: ['install', '--frozen-lockfile'],
         cwd: root,
         env: targetEnvironment,
@@ -131,7 +182,7 @@ const preflightExcalidraw = async ({ root }: TargetSetupContext): Promise<void> 
     const dependenciesPath = path.resolve(root, EXCALIDRAW_DEPENDENCIES);
     if (!existsSync(dependenciesPath)) {
         throw new CanaryCommandError(
-            'Excalidraw dependencies are not installed. Run "yarn install --frozen-lockfile" in its checkout first, or pass --install.',
+            'Excalidraw dependencies are not installed. Run "pnpm install --frozen-lockfile" in its checkout first, or pass --install.',
         );
     }
 
@@ -157,16 +208,17 @@ const setupExcalidraw = async (context: TargetSetupContext): Promise<void> => {
     const { registerCleanup, root, runCommand } = context;
     const packageJsonPath = path.resolve(root, EXCALIDRAW_PACKAGE_JSON);
     const lockfilePath = path.resolve(root, EXCALIDRAW_LOCKFILE);
-    const dependencySnapshots = await readFiles([packageJsonPath, lockfilePath]);
+    const workspacePath = path.resolve(root, EXCALIDRAW_WORKSPACE);
+    const dependencySnapshots = await readFiles([packageJsonPath, lockfilePath, workspacePath]);
     const targetEnvironment = getTargetCommandEnvironment(process.env);
-    const packageSpecifiers = await packVitePlugin(context, TARGET_ID);
+    const packageSpecifiers = await packPublishedPlugin(context, TARGET_ID, VITE_PACKAGE);
 
     registerCleanup({
         name: 'excalidraw-dependencies',
         run: async () => {
             await restoreSnapshots(dependencySnapshots);
             const installSpec: CommandSpec = {
-                command: 'yarn',
+                command: 'pnpm',
                 args: ['install', '--frozen-lockfile'],
                 cwd: root,
                 env: targetEnvironment,
@@ -176,9 +228,11 @@ const setupExcalidraw = async (context: TargetSetupContext): Promise<void> => {
         },
     });
 
+    // Excalidraw is a pnpm workspace, so --workspace-root adds the dependencies
+    // to its root package.
     const addSpec: CommandSpec = {
-        command: 'yarn',
-        args: ['add', '--dev', '--ignore-workspace-root-check', ...packageSpecifiers],
+        command: 'pnpm',
+        args: ['add', '--save-dev', '--workspace-root', ...packageSpecifiers],
         cwd: root,
         env: targetEnvironment,
         label: `install local ${VITE_PACKAGE} into Excalidraw`,
@@ -198,7 +252,9 @@ const setupExcalidraw = async (context: TargetSetupContext): Promise<void> => {
     });
 
     const patchedConfig = allowOversizedPrecacheAssets(appConfig);
-    const canaryConfig = getCanaryViteConfig(BASE_CONFIG_SPECIFIER);
+    const canaryConfig = getCanaryViteConfig(BASE_CONFIG_SPECIFIER, {
+        exceptionReplay: LIVE_DEBUGGER_EXPECTATIONS.exceptionReplay,
+    });
     await outputFile(appConfigPath, patchedConfig);
     await outputFile(canaryConfigPath, `${canaryConfig}\n`);
 };
@@ -209,7 +265,8 @@ export const excalidrawTarget: CanaryTarget = {
         name: 'excalidraw/excalidraw',
         branch: 'master',
     },
-    // Excalidraw only declares `engines.node: >=18`, so build with the newest LTS release.
+    // Excalidraw only declares a minimum version in `engines.node`, so build with the
+    // newest LTS release.
     nodeVersion: 'lts/*',
     getDefaultRoot: () => path.resolve(ROOT, '../excalidraw'),
     getPhases: () => [createExcalidrawPhase()],

@@ -4,6 +4,9 @@ Automatically instrument JavaScript functions at build time to enable Live Debug
 
 <!-- The title and the following line will both be added to the root README.md  -->
 
+> [!NOTE]
+> Browser Live Debugger is in Preview. If you're interested in this feature, contact [Datadog Support](https://docs.datadoghq.com/help/).
+
 ## Table of content <!-- #omit in toc -->
 
 <!-- This is auto generated with yarn cli integrity -->
@@ -25,6 +28,8 @@ Automatically instrument JavaScript functions at build time to enable Live Debug
     -   [liveDebugger.honorSkipComments](#livedebuggerhonorskipcomments)
     -   [liveDebugger.functionTypes](#livedebuggerfunctiontypes)
     -   [liveDebugger.namedOnly](#livedebuggernamedonly)
+    -   [liveDebugger.minFunctionSize](#livedebuggerminfunctionsize)
+    -   [liveDebugger.exportedOnly](#livedebuggerexportedonly)
     -   [liveDebugger.decorators](#livedebuggerdecorators)
     -   [liveDebugger.exceptionReplay](#livedebuggerexceptionreplay)
 -   [Symbol upload](#symbol-upload)
@@ -92,12 +97,17 @@ liveDebugger?: {
     honorSkipComments?: boolean;
     functionTypes?: FunctionKind[];
     namedOnly?: boolean;
+    minFunctionSize?: number;
+    exportedOnly?: boolean | { depth?: number };
     decorators?: 'legacy' | 'modern';
     exceptionReplay?: boolean;
 }
 ```
 
 Live Debugger also reads the build's service and version from the top-level [`metadata.service`](#metadataservice) and [`metadata.version`](#metadataversion) options.
+
+> [!IMPORTANT]
+> Setting [`exclude`](#livedebuggerexclude) or [`fileExtensions`](#livedebuggerfileextensions) replaces that option's defaults rather than adding to them. To add to the defaults, spread `helpers.liveDebugger.exclude` or `helpers.liveDebugger.fileExtensions` into your list.
 
 After each production build, the plugin [uploads symbols](#symbol-upload) to Datadog, which Live Debugger needs to add logpoints to your browser application.
 
@@ -106,13 +116,12 @@ After each production build, the plugin [uploads symbols](#symbol-upload) to Dat
 The Live Debugger plugin automatically instruments all JavaScript functions in your application at build time. It adds lightweight checks that can be activated at runtime without rebuilding your code.
 
 Each instrumented function gets:
-- A function ID that identifies the function and stays the same across builds until the function is renamed or moved
-- A `$dd_probes()` call that returns active probes for that function (or `undefined` if none)
-- Entry point tracking with parameter capture via `$dd_entry()`, which returns a handle identifying the current invocation
-- Return value tracking with local variable capture via `$dd_return()`
-- Exception tracking with variable state at throw time via `$dd_throw()`
+- A 12-character function ID (`[A-Za-z][A-Za-z0-9_]{11}`), which stays the same across builds until the function is renamed or moved
+- An entry probe lookup and parameter capture via `globalThis.$dd?.<id>?.(...)`, which returns a callable invocation handle (or `undefined` if no probes trigger)
+- Return value tracking with local variable capture via calling that handle (`$dd_p0(...)`)
+- Exception tracking via `$dd_p0?.$ddt(...)`, or via `globalThis.$dc?.<id>?.(...)` when [`exceptionReplay`](#livedebuggerexceptionreplay) is enabled
 
-The instrumentation checks whether probes are active by calling `$dd_probes(functionId)`. When no probes are active, the function returns `undefined` and all instrumentation is skipped — only the guarded `$dd_probes` call and a conditional check remain on the hot path. When probes exist but none of them produced an entry (sampling, entry conditions, lifetime budgets), `$dd_entry()` returns `undefined` and the return and throw hooks are skipped too. See [Invocation handles](#invocation-handles).
+When no probes are active anywhere, `globalThis.$dd` is `undefined`, so the lookup short-circuits immediately with no allocation. When probes exist for a function but none trigger an entry (due to sampling, conditions, or budgets), the entry call returns `undefined` and skips the exit hooks too. On build targets that don't preserve ES2020 optional chaining, the plugin automatically emits an ES2015-compatible `&&` fallback. See [Invocation handles](#invocation-handles).
 
 **Example transformation:**
 
@@ -125,15 +134,15 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;add');
+    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
     try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {a, b});
         const sum = a + b;
-        return ($dd_rv0 = sum, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {a, b}, {sum}) : $dd_rv0);
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {a, b}); throw $dd_e; }
+        return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
+    } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
 }
 ```
+
+`U45GE08JBgfF` is the ID of `add` in `src/utils.js`. See [Function IDs](./EXAMPLES.md#function-ids).
 
 This is the most common shape. The transform also handles arrow functions, void and bare returns, multiple returns, local-variable capture, object-literal arrow bodies, derived class constructors (`this` aliasing), anonymous functions, and more. See [**Transformation examples**](./EXAMPLES.md) for the full before/after catalog.
 
@@ -196,9 +205,11 @@ The [`fileExtensions`](#livedebuggerfileextensions) filter is applied independen
 
 ### liveDebugger.exclude
 
-> default: `[/\/node_modules\//, /\.min\.js$/, /\/pyodide-lib\//, /^vite\//, /\0/, /commonjsHelpers\.js$/, /__vite-browser-external/, /@datadog\/browser-/, /browser-sdk\/packages\//]`
+> default: [`helpers.liveDebugger.exclude`](/packages/plugins/live-debugger/src/constants.ts)
 
-Array of file patterns (strings or RegExp) to exclude from instrumentation. By default, the following are excluded:
+Array of file patterns to exclude from instrumentation, written like [`include`](#livedebuggerinclude) patterns. A file is excluded when any pattern matches.
+
+By default, the following are excluded:
 - `node_modules` — Third-party dependencies
 - Minified files (`.min.js`)
 - Bundled third-party Pyodide library (`pyodide-lib/`)
@@ -209,20 +220,41 @@ Array of file patterns (strings or RegExp) to exclude from instrumentation. By d
 - Datadog browser SDK packages (`@datadog/browser-*`, when npm linked)
 - Datadog browser SDK source files (`browser-sdk/packages/`)
 
+Your list replaces the defaults, so files such as `node_modules` are eligible for instrumentation unless your list excludes them too. Instrumenting `node_modules` makes your build slower and your bundle [larger](#bundle-size-impact). To add patterns, spread the defaults into your list:
+
+```ts
+import { datadogWebpackPlugin, helpers } from '@datadog/webpack-plugin';
+
+datadogWebpackPlugin({
+    liveDebugger: {
+        exclude: [...helpers.liveDebugger.exclude, 'src/generated/**'],
+    },
+});
+```
+
+To use only your own patterns, leave out the defaults. With `exclude: []`, every file that matches [`include`](#livedebuggerinclude) and [`fileExtensions`](#livedebuggerfileextensions) is eligible for instrumentation.
+
 ### liveDebugger.fileExtensions
 
-> default: `['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']`
+> default: [`helpers.liveDebugger.fileExtensions`](/packages/plugins/live-debugger/src/constants.ts)
 
 Non-empty array of file extensions eligible for instrumentation. Extension matching is case-insensitive and is applied in addition to `include` and `exclude`.
 
-Use custom extensions for file IDs containing JavaScript produced by another transform:
+The default extensions are `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, and `.cts`.
+
+Your list replaces the defaults. To also instrument file IDs containing JavaScript produced by another transform, spread the defaults into your list and add their extensions:
 
 ```ts
-liveDebugger: {
-    include: ['src/**'],
-    fileExtensions: ['.js', '.ts', '.vue'],
-}
+import { datadogWebpackPlugin, helpers } from '@datadog/webpack-plugin';
+
+datadogWebpackPlugin({
+    liveDebugger: {
+        fileExtensions: [...helpers.liveDebugger.fileExtensions, '.vue'],
+    },
+});
 ```
+
+To instrument only some extensions, list just those, such as `fileExtensions: ['.ts', '.tsx']`.
 
 Set `fileExtensions: 'all'` to disable the extension guard. This is intended for advanced configurations where `include` fully identifies instrumentable files.
 
@@ -281,6 +313,53 @@ With `namedOnly: true`:
 - `[1, 2].map((x) => x * 2)` — **skipped** (anonymous callback)
 - `function add(a, b) { return a + b; }` — **instrumented** (named declaration)
 
+### liveDebugger.minFunctionSize
+
+> default: `0` (instrument all functions)
+
+Minimum number of own runtime AST nodes a function body must have to be instrumented. Functions with fewer nodes are skipped, which reduces bundle size and parse overhead when a codebase has many small getters, wrappers, or selectors.
+
+Only the function's own body is counted: nested functions count as a single node without attributing their bodies to the enclosing function, and TypeScript type annotations are ignored. Skipped functions are also omitted from [Exception Replay](#livedebuggerexceptionreplay) frames and uploaded [symbols](#symbol-upload), so probes cannot be placed on them. Set to `0` (the default) to instrument functions of any size.
+
+**Example — skip small functions with fewer than 20 AST nodes:**
+
+```ts
+liveDebugger: {
+    minFunctionSize: 20,
+}
+```
+
+### liveDebugger.exportedOnly
+
+> default: `false` (instrument all functions)
+
+Restricts instrumentation in each module to exported functions, optionally following intra-module calls and nested functions up to `depth` hops deep:
+
+- `false` (default) — instrument all functions.
+- `true` (or `{ depth: 0 }`) — instrument **only** exported functions in every module, without traversing deeper into private helpers or nested callbacks. Cross-module calls remain instrumented at module boundaries because imported callees are exported by their own modules.
+- `{ depth: N }` — instrument exported functions plus same-file functions reachable within `N` static call/reference, JSX component, or lexical-nesting hops (including `this.helper()` / `this.#helper()` and `super.helper()` calls on classes and object literals). Each inline callback (such as `useEffect(() => load())` or `items.map((x) => format(x))`) counts as a hop. Frameworks that compile components into a single wrapper function (such as Vue `<script setup>` or Svelte) place component helpers inside that wrapper, so `exportedOnly: { depth: 1 }` or higher is recommended there.
+
+Recognizes ESM exports (`export function`, `export default`, `export const`, `export { ... }`), CommonJS (`module.exports`, `exports.*`, `Object.assign(exports, ...)`), TypeScript `export =` and `export namespace`, public/protected methods of exported classes (and `export const s = new Service()` singletons; inherited methods on a non-exported base class are reached via `this`/`super` at `depth >= 1`), exported object literals, and higher-order function wrappers (e.g., `export const Card = React.memo(function Card() {})`, `forwardRef(...)`, `debounce(...)`, `connect(mapState)(Comp)`). For `.bind(...)` calls, the bound function and any pre-filled arguments count as reachable. A function passed directly as the first argument also counts, so custom `bind(fn)` helpers are followed; passing an object, class, instance, namespace, or `this` directly as the first argument does not pull in its methods (though a function passed as `thisArg` to built-in `bind` is also instrumented, and sub-expressions inside calls or containers such as `[ctx]` are still followed normally at `depth >= 1`). Dynamic patterns such as IIFE-returned closures, down-leveled ES5 class IIFEs, `Object.defineProperty(exports, ...)`, prototype assignments (`Foo.prototype.bar = ...`), and calls inside class field initializers (`cache = buildCache()`) are not unwrapped.
+
+Composes orthogonally with [`namedOnly`](#livedebuggernamedonly) and [`minFunctionSize`](#livedebuggerminfunctionsize) — for example, `exportedOnly: { depth: 1 }` with `namedOnly: true` instruments exported functions and the named same-file helpers they call directly while skipping anonymous inline callbacks like `.map((x) => x.id)` (use `depth: 2` to also reach named helpers invoked inside those inline callbacks). Skipped functions are omitted from [Exception Replay](#livedebuggerexceptionreplay) frames and uploaded [symbols](#symbol-upload).
+
+**Example — instrument only exported functions:**
+
+```ts
+liveDebugger: {
+    exportedOnly: true,
+}
+```
+
+**Example — instrument exported functions plus named same-file helpers 1 hop deep:**
+
+```ts
+liveDebugger: {
+    exportedOnly: { depth: 1 },
+    namedOnly: true,
+}
+```
+
 ### liveDebugger.decorators
 
 > default: `'legacy'`
@@ -288,7 +367,7 @@ With `namedOnly: true`:
 Selects which decorator syntax the parser accepts when reading your source. The parser cannot enable both grammars at once, so pick the one your codebase uses:
 
 - `'legacy'` — TypeScript's `experimentalDecorators` semantics. This covers the vast majority of decorator usage, including Angular, NestJS, and TypeORM, and is the only mode that allows **parameter decorators** (e.g. `constructor(@Inject(TOKEN) svc: Svc)`).
-- `'modern'` — the TC39 Stage 3 decorators proposal, including `accessor` auto-accessor fields and decorators placed before `export`. Parameter decorators are not part of this proposal.
+- `'modern'` — the TC39 Stage 3 decorators proposal, including decorators placed after `export`. Parameter decorators are not part of this proposal.
 
 If a file uses the decorator style that is **not** selected, it fails to parse and is skipped (left uninstrumented) — it is never miscompiled. Files with no decorators are unaffected by this option.
 
@@ -304,13 +383,13 @@ liveDebugger: {
 
 > default: `false`
 
-When `true`, every instrumented function also reports the exceptions that leave it, whether or not a probe is active, so the Browser Debugger SDK can capture the arguments of each frame an error passes through (Exception Replay). The catch block of each instrumented function gets an extra call:
+When `true`, every instrumented function also reports the exceptions that leave it, whether or not a probe is active, so the Browser Debugger SDK can capture the arguments of each frame an error passes through (Exception Replay). The catch block of each instrumented function calls `globalThis.$dc?.<id>` instead of `$dd_p0?.$ddt`, with the error, invocation handle, arguments, and receiver, so active probes get the exception too:
 
 ```javascript
-catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {a, b}); if (globalThis.$dd_catch !== void 0) $dd_catch('src/utils.js;add', $dd_e, this, {a, b}); throw $dd_e; }
+catch ($dd_e) { throw globalThis.$dc?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
 ```
 
-The call only runs when an exception leaves the function and Exception Replay is enabled in the SDK, so it adds no measurable cost to calls that don't throw. It repeats each function's ID, which adds 120 to 140 bytes per instrumented function to the uncompressed output, but compresses well. See [Bundle size impact](#bundle-size-impact).
+The call only runs when an exception leaves the function, so it adds no measurable cost to calls that don't throw. It repeats each function's ID and arguments, which grows the uncompressed output but compresses well. See [Bundle size impact](#bundle-size-impact), and the [Exception Replay examples](./EXAMPLES.md#exception-replay).
 
 **Example:**
 
@@ -322,7 +401,7 @@ liveDebugger: {
 
 ## Symbol upload
 
-To let you add logpoints to your browser application, Live Debugger needs to know which functions each build contains. After each production build, the plugin uploads nonsensitive symbols and metadata to Datadog: the names of the instrumented functions, the files they're in, and their line numbers.
+To let you add logpoints to your browser application, Live Debugger needs to know which functions each build contains and which ones are instrumented. After each production build, the plugin uploads nonsensitive symbols and metadata to Datadog: the names of the functions in your repository's modules, the files they're in, their line numbers, and whether each function is instrumented.
 
 The upload needs:
 
@@ -330,6 +409,8 @@ The upload needs:
 - a [service](#metadataservice) and a [version](#metadataversion);
 - a git repository with a remote, and the [git integration](/README.md#enablegit) enabled;
 - source maps, for the line numbers.
+
+With Rspack's persistent cache, use Rspack 1.4 or later. Earlier versions don't keep the function names with the modules they cache, so the symbols leave out the functions of cached modules.
 
 When something is missing, the plugin logs a warning and skips the upload. Development servers and watch mode don't upload symbols. With esbuild, they upload the first build only, because esbuild doesn't tell plugins whether it's watching. The upload never fails your build, and doesn't add anything to your build output.
 
@@ -349,23 +430,27 @@ Check the size limits your build enforces before enabling Live Debugger, especia
 - **Service-worker precache limits**, such as `maximumFileSizeToCacheInBytes` in `vite-plugin-pwa` or Workbox. Depending on the tool, a file over the limit either fails the build or is left out of the precache, so it is no longer available offline.
 - **Bundle budgets and size checks**, such as Angular CLI `budgets` with an error threshold, webpack's `performance.hints: 'error'`, or CI tools like `size-limit`.
 
-If a chunk no longer fits, raise the limit, or instrument less of your code with [`include`](#livedebuggerinclude), [`exclude`](#livedebuggerexclude), [`namedOnly`](#livedebuggernamedonly), or [`functionTypes`](#livedebuggerfunctiontypes).
+If a chunk no longer fits, raise the limit, or instrument less of your code with [`include`](#livedebuggerinclude), [`exclude`](#livedebuggerexclude), [`namedOnly`](#livedebuggernamedonly), [`functionTypes`](#livedebuggerfunctiontypes), [`minFunctionSize`](#livedebuggerminfunctionsize), or [`exportedOnly`](#livedebuggerexportedonly).
 
-[`exceptionReplay`](#livedebuggerexceptionreplay) adds to this growth. On a large application, it added 12% to 15% to the uncompressed size of the instrumented output, and 0.5% to 1.2% to the gzipped size.
+[`exceptionReplay`](#livedebuggerexceptionreplay) adds to this growth, because the catch block of every instrumented function repeats the function's ID and arguments. Most of it compresses away.
+
+Bundlers that split chunks by size, such as webpack and Rspack, measure modules before minification and compression, so unchanged `optimization.splitChunks` thresholds see the full unminified instrumentation overhead. As a result, an instrumented build can split into more chunks and cause pages to make more requests.
+
+To keep the chunk graph close to an uninstrumented build, compare the total size of the modules Live Debugger instruments in build stats with and without it, and multiply the size thresholds that apply to instrumented code by the ratio. Scale `minSize` and, on webpack or on Rspack 2 or later, `enforceSizeThreshold` (setting them explicitly if you rely on production defaults, such as 20,000 and 50,000 bytes), along with any configured `maxSize`, `maxAsyncSize`, or `maxInitialSize` limits. Because cache groups inherit top-level `splitChunks` thresholds unless they set their own, either scale only the cache groups that include instrumented code, or pin uninstrumented cache groups such as `defaultVendors` (`node_modules`) to their original thresholds when scaling top-level options. Defining a built-in cache group (`default` or `defaultVendors`) replaces its built-in configuration rather than merging with it, so include its default fields (such as `test`, `minChunks`, `priority`, and `reuseExistingChunk`) alongside the thresholds.
 
 ## Runtime requirements
 
-The instrumented code calls four global functions at runtime: `$dd_probes`, `$dd_entry`, `$dd_return`, and `$dd_throw`, plus `$dd_catch` when [`exceptionReplay`](#livedebuggerexceptionreplay) is enabled. These are provided by the **Datadog Browser Debugger SDK** (`@datadog/browser-debugger`).
+The instrumented code reads two runtime globals provided by the **Datadog Browser Debugger SDK** (`@datadog/browser-debugger`): `$dd` (an object mapping active function IDs to entry factories, or `undefined` when no probes are active) and `$dc` (a Proxy used for exception reporting when [`exceptionReplay`](#livedebuggerexceptionreplay) is enabled).
 
 ### Safe fallback when the SDK is absent
 
-Every instrumented function only calls `$dd_probes` when it is defined:
+Every instrumented function guards its `$dd` lookup on `globalThis.$dd`:
 
 ```javascript
-let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/utils.js;add');
+let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
 ```
 
-This ensures that instrumented code never crashes, even if the SDK has not been loaded. Without the SDK, `$dd_p0` is falsy, which causes all `$dd_entry`, `$dd_return`, and `$dd_throw` calls to be skipped (they are guarded by `if (probe)` checks). The `$dd_catch` call has its own `globalThis.$dd_catch !== void 0` guard, so it's skipped until the SDK enables Exception Replay.
+This ensures that instrumented code never crashes, even if the SDK has not been loaded. Without the SDK, `globalThis.$dd` is `undefined`, so `$dd_p0` is `undefined` and all return and throw hooks are skipped. The Exception Replay catch hook has its own `globalThis.$dc` guard, so it's skipped until the SDK defines it.
 
 This also covers instrumented code that runs in another global scope than the page, such as a sandboxed iframe, a worker built from a string, or a function converted to a string and evaluated elsewhere. That code runs normally, but its probes can't fire unless the Browser Debugger SDK is initialized in the same global scope.
 
@@ -389,28 +474,10 @@ The global is defined even when all the fields are omitted. The first chunk to e
 
 ### Invocation handles
 
-Each instrumented function holds a single binding that identifies the call currently running:
+Each instrumented function keeps a function-scoped binding (`$dd_p0`) for the active call. When a probe is registered for that function, `globalThis.$dd.<functionId>(args, self)` runs the entry hooks and returns a callable handle function for that invocation (with a `$ddt` method attached for exceptions). Because the binding is local to each call, concurrent asynchronous invocations pair their own entry and exit hooks even when they finish out of order.
 
-```js
-function add(a, b) {
-    let $dd_p0 = globalThis.$dd_probes !== void 0 && $dd_probes('src/math.ts;add');
-    try {
-        let $dd_rv0;
-        if ($dd_p0) $dd_p0 = $dd_entry($dd_p0, this, {a, b});
-        return ($dd_rv0 = a + b, $dd_p0 ? $dd_return($dd_p0, $dd_rv0, this, {a, b}) : $dd_rv0);
-    } catch($dd_e) { if ($dd_p0) $dd_throw($dd_p0, $dd_e, this, {a, b}); throw $dd_e; }
-}
-```
-
-`$dd_probes` returns the probes registered for the function, and `$dd_entry` exchanges them for an opaque handle identifying this one invocation. Because the binding is function-scoped, every exit path hands the exit hooks the handle belonging to their own call — so overlapping asynchronous invocations are paired correctly even when they finish out of entry order.
-
-`$dd_entry` returns `undefined` when no probe produced an entry (sampling, entry conditions, lifetime budgets). The exit guards are then false and the return and throw hooks are skipped entirely.
-
-Two properties of this contract are load-bearing for the generated code:
-
-- **The handle is opaque.** Instrumented code only stores it and passes it back. Per-invocation state belongs inside the handle, never in additional positional parameters.
-- **`$dd_return` returns the value it is given.** Its result *is* the instrumented function's return value, so the hooks' parameter positions cannot be reordered without changing what applications return.
+When no probe produces an entry (due to sampling, entry conditions, or lifetime budgets), the entry call returns `undefined` and the return and throw hooks are skipped. The SDK retains the receiver and arguments passed at entry, so exit hooks only receive reassigned parameters or an updated receiver when they may have changed (see [Reassigned parameters](./EXAMPLES.md#reassigned-parameters)).
 
 ### Activating probes
 
-When the Debugger SDK loads and `DD_DEBUGGER.init()` is called, it defines `$dd_probes` and sets up `$dd_entry`, `$dd_return`, and `$dd_throw`. Probes begin working immediately on the next function invocation — no rebuild required. The ordering of SDK initialization vs. application code execution does not matter.
+When the Debugger SDK loads and `DD_DEBUGGER.init()` is called, it initializes `$dd` (populated whenever at least one probe is active, `undefined` when dormant) and `$dc` (for Exception Replay). Probes begin working immediately on the next function invocation — no rebuild required. The ordering of SDK initialization vs. application code execution does not matter.
