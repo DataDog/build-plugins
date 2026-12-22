@@ -4,8 +4,21 @@
 
 import { getCheckExistsBatches } from '@datadog/sourcemaps-shared';
 import { doRequest, getOriginHeaders } from '@dd/core/helpers/request';
+import PQueue from 'p-queue';
 
-const CHECK_EXISTS_TIMEOUT_MS = 1000;
+// The endpoint usually answers well under a second, but on the client a request can also wait
+// on connection setup or on an event loop kept busy by the rest of the build. Give it a few
+// seconds before retrying: a batch that still fails sends up to 1,000 sourcemaps to the upload.
+export const CHECK_EXISTS_TIMEOUT_MS = 5_000;
+export const CHECK_EXISTS_RETRIES = 2;
+// Randomized exponential backoff between attempts: 0.5-1s, then 1-2s.
+export const CHECK_EXISTS_MIN_RETRY_DELAY_MS = 500;
+export const CHECK_EXISTS_MAX_RETRY_DELAY_MS = 2_000;
+// Batches in flight at once.
+export const CHECK_EXISTS_CONCURRENCY = 4;
+// Bounds the whole check, retries included, so an unresponsive endpoint can't hold the build:
+// once it's spent, the batches still unchecked are uploaded.
+export const CHECK_EXISTS_TOTAL_TIMEOUT_MS = 30_000;
 
 export const CHECK_EXISTS_API_PATH = 'api/unstable/sourcemaps/check_exists';
 
@@ -27,16 +40,32 @@ export type CheckExistsContext = {
     version: string;
 };
 
-// Returns the debug IDs Datadog already holds a sourcemap for.
-// Throws on a failed request or an unexpected response shape, so the caller can decide to
-// fail open and upload everything rather than skip a sourcemap that is actually missing.
+export type CheckExistsFailure = {
+    debugIds: string[];
+    error: Error;
+};
+
+export type CheckExistsResult = {
+    // Debug IDs Datadog already holds a sourcemap for.
+    existingDebugIds: Set<string>;
+    // Batches that could not be checked, even after retries. Their sourcemaps must be uploaded.
+    failures: CheckExistsFailure[];
+};
+
+const toError = (error: unknown): Error =>
+    error instanceof Error ? error : new Error(String(error));
+
+// Asks Datadog which of the debug IDs it already holds a sourcemap for.
+// Never throws for a failed batch: it is reported in `failures` instead, so the caller can
+// upload only that batch's sourcemaps rather than all of them.
 export const getExistingDebugIds = async (
     debugIds: string[],
     context: CheckExistsContext,
-): Promise<Set<string>> => {
-    const existingDebugIds = new Set<string>();
-    if (debugIds.length === 0) {
-        return existingDebugIds;
+): Promise<CheckExistsResult> => {
+    const result: CheckExistsResult = { existingDebugIds: new Set(), failures: [] };
+    const batches = [...getCheckExistsBatches(debugIds)];
+    if (batches.length === 0) {
+        return result;
     }
 
     const originHeaders = getOriginHeaders({
@@ -44,10 +73,21 @@ export const getExistingDebugIds = async (
         plugin: 'sourcemaps',
         version: context.version,
     });
+    const url = getCheckExistsUrl(context.site);
+    // One deadline for the whole check, while `timeout` bounds each attempt.
+    const deadlineSignal = AbortSignal.timeout(CHECK_EXISTS_TOTAL_TIMEOUT_MS);
+    const deadlineError = new Error(
+        `The duplicate check did not complete within ${CHECK_EXISTS_TOTAL_TIMEOUT_MS}ms.`,
+    );
 
-    for (const chunk of getCheckExistsBatches(debugIds)) {
+    const checkBatch = async (batch: string[]) => {
+        if (deadlineSignal.aborted) {
+            result.failures.push({ debugIds: batch, error: deadlineError });
+            return;
+        }
+
         const body = JSON.stringify({
-            data: { type: 'check_exists', attributes: { debug_ids: chunk } },
+            data: { type: 'check_exists', attributes: { debug_ids: batch } },
         });
         // The endpoint speaks JSON:API on the wire.
         const requestData = {
@@ -58,34 +98,42 @@ export const getExistingDebugIds = async (
             },
         };
 
-        // One signal per request: its timeout starts counting when it is created.
-        const timeoutSignal = AbortSignal.timeout(CHECK_EXISTS_TIMEOUT_MS);
+        try {
+            const response = await doRequest<CheckExistsResponse>({
+                auth: { apiKey: context.apiKey },
+                method: 'POST',
+                retries: CHECK_EXISTS_RETRIES,
+                minTimeout: CHECK_EXISTS_MIN_RETRY_DELAY_MS,
+                maxTimeout: CHECK_EXISTS_MAX_RETRY_DELAY_MS,
+                // The request only reads, so replaying it after a network error is safe.
+                retryFetchErrors: true,
+                timeout: CHECK_EXISTS_TIMEOUT_MS,
+                signal: deadlineSignal,
+                type: 'json',
+                url,
+                getData: () => requestData,
+            });
 
-        // The chunks are independent, but sending them one after the other keeps the request
-        // count predictable when a build carries a very large number of sourcemaps.
-        // eslint-disable-next-line no-await-in-loop
-        const response = await doRequest<CheckExistsResponse>({
-            auth: { apiKey: context.apiKey },
-            method: 'POST',
-            // Best effort: a failed or slow check uploads everything anyway, so fail fast.
-            retries: 0,
-            signal: timeoutSignal,
-            type: 'json',
-            url: getCheckExistsUrl(context.site),
-            getData: () => requestData,
-        });
-
-        const results = response?.data?.attributes?.results;
-        if (results === undefined) {
-            throw new Error('Invalid check_exists response: missing results.');
-        }
-
-        for (const [debugId, exists] of Object.entries(results)) {
-            if (exists === true) {
-                existingDebugIds.add(debugId);
+            const results = response?.data?.attributes?.results;
+            if (results === undefined) {
+                throw new Error('Invalid check_exists response: missing results.');
             }
-        }
-    }
 
-    return existingDebugIds;
+            for (const [debugId, exists] of Object.entries(results)) {
+                if (exists === true) {
+                    result.existingDebugIds.add(debugId);
+                }
+            }
+        } catch (error: unknown) {
+            const batchError = deadlineSignal.aborted ? deadlineError : toError(error);
+            result.failures.push({ debugIds: batch, error: batchError });
+        }
+    };
+
+    // @ts-expect-error PQueue's default isn't typed.
+    const Queue = PQueue.default ? PQueue.default : PQueue;
+    const queue = new Queue({ concurrency: CHECK_EXISTS_CONCURRENCY });
+    await queue.addAll(batches.map((batch) => () => checkBatch(batch)));
+
+    return result;
 };

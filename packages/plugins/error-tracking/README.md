@@ -105,7 +105,9 @@ It will not upload the sourcemaps to Datadog, but will do everything else.
 
 Only applies when `errorTracking.sourcemaps.debugId` is enabled.
 
-Query the `check_exists` endpoint before upload and skip sourcemaps whose debug IDs already exist, including during a dry run. Set `duplicateCheck: false` to opt out. `experimentalDuplicateCheck` remains supported and is used only if `duplicateCheck` is not set. If the check fails, upload proceeds as usual.
+Query the `check_exists` endpoint before upload and skip sourcemaps whose debug IDs already exist, including during a dry run. Set `duplicateCheck: false` to opt out. `experimentalDuplicateCheck` remains supported and is used only if `duplicateCheck` is not set.
+
+Debug IDs are checked in batches of 1,000, up to 4 batches at a time. Each request times out after 5 seconds and is retried twice with backoff. The whole check stops after 30 seconds. If a batch still can't be checked, only its sourcemaps are uploaded without checking; the results of the other batches still apply.
 
 ### errorTracking.sourcemaps.maxConcurrency
 
