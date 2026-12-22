@@ -30,12 +30,19 @@ export const ENV_VAR_REQUESTED_BUNDLERS = 'PLAYWRIGHT_REQUESTED_BUNDLERS';
 
 export const HOST_NAME = 'datadog-build-plugins';
 
+// Version of the runtime call contract between Live Debugger instrumented code
+// and `@datadog/browser-debugger`. Bump only on breaking changes to the call
+// contract (e.g., argument order/shape, placeholders, frame partitioning,
+// invocation handle methods, or exception hook shape). Mismatched plugin and
+// SDK versions fall back to a safe dormant no-op.
+export const LIVE_DEBUGGER_ABI = 1 as const;
+
 // Global registry of entry factories that Live Debugger instrumentation reads
-// at the start of every instrumented function (`globalThis.$dd?.<id>`).
+// at the start of every instrumented function (`globalThis.$dd1?.<id>`).
 // Undefined when no probes are active.
-export const LIVE_DEBUGGER_PROBES_GLOBAL = '$dd';
+export const LIVE_DEBUGGER_PROBES_GLOBAL = `$dd${LIVE_DEBUGGER_ABI}` as const;
 
 // Global Proxy that Live Debugger instrumentation calls, when Exception Replay
 // is enabled, for every exception that leaves an instrumented function
-// (`globalThis.$dc?.<id>?.(...)`).
-export const LIVE_DEBUGGER_CATCH_GLOBAL = '$dc';
+// (`globalThis.$dc1?.<id>?.(...)`).
+export const LIVE_DEBUGGER_CATCH_GLOBAL = `$dc${LIVE_DEBUGGER_ABI}` as const;

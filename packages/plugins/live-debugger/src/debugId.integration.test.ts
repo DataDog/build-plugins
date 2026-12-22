@@ -11,8 +11,14 @@ import { BUNDLERS, runBundlers } from '@dd/tests/_jest/helpers/runBundlers';
 import { glob } from 'glob';
 import path from 'path';
 
+import { LIVE_DEBUGGER_ABI_BIT } from './runtime-bootstrap';
+
 // Captures the build metadata object literal assigned by the runtime bootstrap.
 const BUILD_METADATA_RX = /globalThis\.__DD_LIVE_DEBUGGER_BUILD__=(\{[^}]*\})/g;
+const BUILD_METADATA_ABI_RX = new RegExp(
+    `globalThis\\.__DD_LIVE_DEBUGGER_BUILD__\\.abis\\|=${LIVE_DEBUGGER_ABI_BIT};`,
+    'g',
+);
 // Captures the context object the RUM plugin's source code context snippet registers.
 const RUM_CONTEXT_RX = /\}\)\((\{[^}]*\}),"DD_SOURCE_CODE_CONTEXT"\)/g;
 
@@ -20,6 +26,8 @@ type ChunkOutput = {
     file: string;
     // Every build metadata object defined in the file.
     buildMetadata: unknown[];
+    // Number of ABI bitmask updates injected into the file.
+    abiUpdates: number;
     // Every RUM source code context registered by the file.
     rumContexts: unknown[];
     // The debug ID the sourcemap uploader reads from the file.
@@ -35,12 +43,13 @@ const getChunkOutputs = async (outDir: string): Promise<ChunkOutput[]> => {
             const content = await readFile(file);
             const matches = content.matchAll(BUILD_METADATA_RX);
             const buildMetadata = [...matches].map(([, serialized]) => JSON.parse(serialized));
+            const abiUpdates = [...content.matchAll(BUILD_METADATA_ABI_RX)].length;
             const rumMatches = content.matchAll(RUM_CONTEXT_RX);
             const rumContexts = [...rumMatches].map(([, serialized]) => JSON.parse(serialized));
             const uploadedDebugId = await extractDebugId(file);
             const fileName = path.basename(file);
 
-            return { file: fileName, buildMetadata, rumContexts, uploadedDebugId };
+            return { file: fileName, buildMetadata, abiUpdates, rumContexts, uploadedDebugId };
         }),
     );
 };
@@ -85,11 +94,18 @@ describe('Live Debugger debug IDs', () => {
 
             // Both entries and the shared or dynamic chunks.
             expect(chunkOutputs.length).toBeGreaterThan(2);
-            for (const { file, buildMetadata, rumContexts, uploadedDebugId } of chunkOutputs) {
+            for (const {
+                file,
+                buildMetadata,
+                abiUpdates,
+                rumContexts,
+                uploadedDebugId,
+            } of chunkOutputs) {
                 expect(uploadedDebugId).toEqual(expect.any(String));
-                expect({ file, buildMetadata, rumContexts }).toEqual({
+                expect({ file, buildMetadata, abiUpdates, rumContexts }).toEqual({
                     file,
                     buildMetadata: [{ service: 'checkout', debugId: uploadedDebugId }],
+                    abiUpdates: 1,
                     rumContexts: [{ service: 'checkout', ddDebugId: uploadedDebugId }],
                 });
             }
@@ -99,9 +115,13 @@ describe('Live Debugger debug IDs', () => {
             const chunkOutputs = outputs.noDebugIds[bundlerName] ?? [];
 
             expect(chunkOutputs.length).toBeGreaterThan(2);
-            for (const { file, buildMetadata, uploadedDebugId } of chunkOutputs) {
+            for (const { file, buildMetadata, abiUpdates, uploadedDebugId } of chunkOutputs) {
                 expect(uploadedDebugId).toBeUndefined();
-                expect({ file, buildMetadata }).toEqual({ file, buildMetadata: [{}] });
+                expect({ file, buildMetadata, abiUpdates }).toEqual({
+                    file,
+                    buildMetadata: [{}],
+                    abiUpdates: 1,
+                });
             }
         });
     });

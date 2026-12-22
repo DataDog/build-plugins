@@ -23,7 +23,7 @@ import type { BenchVariant, BrowserBenchApi, SdkBuild } from './types';
 declare global {
     var ddBench: Record<BenchVariant, BrowserBenchApi> | undefined;
     var crossOriginIsolated: boolean;
-    var $dd: Record<string, unknown> | undefined;
+    var $dd1: Record<string, unknown> | undefined;
     var DD_DEBUGGER:
         | {
               version: string;
@@ -49,8 +49,8 @@ const BENCH_OPTIONS = {
 };
 
 // The Browser Debugger SDK is published to the CDN on every commit to master, so the
-// benchmark exercises the real, shipped `$dd` probe registry
-// instead of a hand-written stub that could silently drift from the SDK.
+// benchmark loads the real, shipped SDK instead of a hand-written stub that could
+// silently drift from it.
 const SDK_BUNDLE_URL = 'https://www.datadoghq-browser-agent.com/us1/v7/datadog-debugger.js';
 // Cache the vendored SDK bundle under the build's dist/ folder so it inherits the repo's
 // ignore rules for build output (it is minified and must not be linted or committed).
@@ -217,7 +217,7 @@ const installRealDebuggerSdk = async (page: Page, bundlePath: string) => {
     await page.addInitScript({ path: bundlePath });
 };
 
-// Initialize the real SDK dormant (no active probes), leaving `globalThis.$dd` undefined.
+// Initialize the real SDK dormant (no active probes), leaving `globalThis.$dd1` undefined.
 // Called after the page has loaded rather than from a
 // document_start init script: init() starts the probe-delivery poll, and a fetch fired that
 // early escapes Playwright route interception in Firefox (it hits the network and the SDK
@@ -300,7 +300,7 @@ describe('Live Debugger Runtime Benchmark', () => {
             return {
                 hasSdk: typeof globalThis.DD_DEBUGGER !== 'undefined',
                 version: globalThis.DD_DEBUGGER?.version,
-                dormant: globalThis.$dd === undefined,
+                dormant: globalThis.$dd1 === undefined,
             };
         });
         expect(sdkState.hasSdk).toBe(true);

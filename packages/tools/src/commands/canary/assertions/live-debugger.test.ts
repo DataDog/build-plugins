@@ -114,7 +114,7 @@ const captureBuildOutput = async (
 const writeChunk = async (functionId: string): Promise<Output> => {
     const gitDirectory = path.resolve(TEST_ROOT, '.git');
     await mkdir(gitDirectory);
-    const code = `function f(){let p=globalThis.$dd?.${functionId}?.();try{}catch(e){throw p?.$ddt(e),e}}`;
+    const code = `function f(){let p=globalThis.$dd1?.${functionId}?.();try{}catch(e){throw p?.$ddt(e),e}}`;
     const filepath = path.resolve(TEST_ROOT, 'dist/main.js');
     await outputFile(filepath, code);
     return { filepath, name: 'main.js', size: code.length, type: 'js', inputs: [] };
@@ -350,7 +350,7 @@ describe('Live Debugger canary assertions', () => {
             {
                 description: "reject Exception Replay hooks from a build that shouldn't use it",
                 exceptionReplay: true,
-                error: "calls $dc, which builds with exceptionReplay: false don't",
+                error: "calls $dc1, which builds with exceptionReplay: false don't",
             },
         ];
 
@@ -387,7 +387,7 @@ describe('Live Debugger canary assertions', () => {
         const plainPath = path.resolve(TEST_ROOT, 'plain.js');
         const hooklessPath = path.resolve(TEST_ROOT, 'hookless.js');
         await outputFile(plainPath, 'function plain() {}');
-        await outputFile(hooklessPath, 'let $dd_p0 = globalThis.$dd?.AaBbCcDdEeF1?.(0, this);');
+        await outputFile(hooklessPath, 'let $dd_p0 = globalThis.$dd1?.AaBbCcDdEeF1?.(0, this);');
 
         const plain = assertLiveDebuggerArtifacts([plainPath], 'named-only', WITH_SOURCE_MAPS);
         await expect(plain).rejects.toThrow('does not contain the Live Debugger runtime marker');

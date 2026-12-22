@@ -30,7 +30,7 @@ const FUNCTION_ID_START_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 const FUNCTION_ID_TAIL_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_';
 // Split the 12-character ID into a 5-character file-path prefix (~29.6 bits) and a 7-character
 // full-ID suffix (~41.8 bits). Every function in the same module shares the 5-character prefix
-// (giving LZ77/gzip/brotli a long repeated run with `$dd?.` / `$dc?.`) while keeping full ~71.5-bit
+// (giving LZ77/gzip/brotli a long repeated run with `$dd1?.` / `$dc1?.`) while keeping full ~71.5-bit
 // cross-file collision resistance and ~41.8-bit intra-file collision resistance.
 const FUNCTION_ID_FILE_PREFIX_LENGTH = 5;
 

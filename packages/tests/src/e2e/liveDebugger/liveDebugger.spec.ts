@@ -62,10 +62,21 @@ describe('Live Debugger', () => {
         await userFlow(testBaseUrl, page, bundler);
         expect((await bundleRequest).ok()).toBe(true);
 
-        // Without the debugger SDK, nothing defines `$dd`, and the
+        // Without the debugger SDK, nothing defines `$dd1`, and the
         // instrumented code must still run safely.
-        const probesType = await page.evaluate(() => typeof (globalThis as any).$dd);
+        const readBuildAbis = () =>
+            page.evaluate((key) => {
+                const buildMetadata: unknown = Reflect.get(globalThis, key);
+                if (typeof buildMetadata === 'object' && buildMetadata !== null) {
+                    return Reflect.get(buildMetadata, 'abis');
+                }
+                return undefined;
+            }, '__DD_LIVE_DEBUGGER_BUILD__');
+
+        const probesType = await page.evaluate(() => typeof Reflect.get(globalThis, '$dd1'));
         expect(probesType).toBe('undefined');
+        const initialBuildAbis = await readBuildAbis();
+        expect(initialBuildAbis).toBe(1);
 
         await expect(page.locator('#status')).toHaveText('Ready');
         await expect(page.locator('#count')).toHaveText('0');
@@ -78,6 +89,8 @@ describe('Live Debugger', () => {
 
         await page.getByRole('button', { name: 'Load chunk' }).click();
         await expect(page.locator('#chunk-status')).toHaveText('Chunk loaded');
+        const postChunkBuildAbis = await readBuildAbis();
+        expect(postChunkBuildAbis).toBe(1);
 
         // Verify all instrumentation code paths executed correctly
         // without the debugger SDK (no active probes).
@@ -114,7 +127,7 @@ describe('Live Debugger', () => {
         await userFlow(testBaseUrl, page, bundler);
 
         // Override globals to simulate the Datadog Browser Debugger SDK
-        // being loaded with active probes. `globalThis.$dd.<functionId>` returns
+        // being loaded with active probes. `globalThis.$dd1.<functionId>` returns
         // a callable invocation handle whose call reports returns (returning the
         // return value) and whose `$ddt` method reports uncaught throws.
         const { values, entryCount, returnCount, throwCount, handleMismatches } =
@@ -126,7 +139,7 @@ describe('Live Debugger', () => {
                 let mismatches = 0;
 
                 const activeIds = new Set<number>();
-                g.$dd = new globalThis.Proxy(
+                g.$dd1 = new globalThis.Proxy(
                     {},
                     {
                         get: (_target, prop) => {

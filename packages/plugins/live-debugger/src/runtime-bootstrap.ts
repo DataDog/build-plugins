@@ -2,21 +2,24 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
-import { LIVE_DEBUGGER_PROBES_GLOBAL } from '@dd/core/constants';
+import { LIVE_DEBUGGER_ABI, LIVE_DEBUGGER_PROBES_GLOBAL } from '@dd/core/constants';
 import { getChunkDebugId } from '@dd/core/helpers/debugId';
 import type { ChunkInfo } from '@dd/core/types';
 
 import type { LiveDebuggerOptionsWithDefaults } from './types';
 
 const buildMetadataGlobal = '__DD_LIVE_DEBUGGER_BUILD__' as const;
+// Equivalent to `1 << (LIVE_DEBUGGER_ABI - 1)` for ABI values 1..31 (bit positions 0..30),
+// written with `**` to satisfy ESLint's `no-bitwise` rule.
+export const LIVE_DEBUGGER_ABI_BIT = 2 ** (LIVE_DEBUGGER_ABI - 1);
 
 type BuildMetadata = {
     service?: string;
     debugId?: string;
 };
 
-// Return the per-chunk runtime bootstrap. It defines `$dd` as an own `undefined`
-// property on `globalThis` when absent so browsers can cache `globalThis.$dd` on
+// Return the per-chunk runtime bootstrap. It defines `$dd1` as an own `undefined`
+// property on `globalThis` when absent so browsers can cache `globalThis.$dd1` on
 // a fast global property cell instead of walking the `Window` prototype chain on
 // every call while dormant or before the SDK initializes. It also exposes build
 // metadata to the Browser Debugger SDK:
@@ -25,10 +28,15 @@ type BuildMetadata = {
 //   - `debugId` is the chunk's debug ID, the same one its sourcemap is uploaded
 //     with. Every sourcemap of a build is uploaded with the same git metadata,
 //     so any chunk's debug ID identifies the build's repository and commit.
+//   - `abis` is a zero-allocation bitmask of every runtime ABI loaded on the
+//     page (`1 << (LIVE_DEBUGGER_ABI - 1)`), updated by every chunk so mixed-ABI
+//     pages record all loaded ABIs without allocating.
 // The version is left out: it changes on every build, so it would change every
 // chunk, and browsers would download unchanged chunks again after each deploy.
 // The application passes it to the SDK's `init()` instead.
-// The first chunk to execute defines the globals; later chunks keep them.
+// The first chunk to execute defines `service` and `debugId`; every chunk sets
+// its bit in `abis` and keeps any existing `$dd1` registry. No local variables
+// are declared so the snippet does not rely on an outer IIFE wrapper.
 export const getRuntimeBootstrap = ({
     service,
     debugId,
@@ -41,7 +49,8 @@ export const getRuntimeBootstrap = ({
         const serializedBuildMetadata = JSON.stringify(buildMetadata);
 
         return (
-            `if(typeof globalThis.${buildMetadataGlobal}==='undefined'){globalThis.${buildMetadataGlobal}=${serializedBuildMetadata}}` +
+            `if(typeof globalThis.${buildMetadataGlobal}!=='object'||!globalThis.${buildMetadataGlobal}){globalThis.${buildMetadataGlobal}=${serializedBuildMetadata}}` +
+            `globalThis.${buildMetadataGlobal}.abis|=${LIVE_DEBUGGER_ABI_BIT};` +
             `if(!('${LIVE_DEBUGGER_PROBES_GLOBAL}' in globalThis)){globalThis.${LIVE_DEBUGGER_PROBES_GLOBAL}=void 0}`
         );
     };

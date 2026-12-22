@@ -6,11 +6,11 @@ plugin's [How it works](./README.md#how-it-works) section.
 
 A few conventions used throughout:
 
--   The injected globals (`$dd`, and `$dc` with [Exception Replay](#exception-replay)) are provided by the Browser Debugger SDK at runtime — see [Runtime requirements](./README.md#runtime-requirements).
--   `globalThis.$dd?.<id>` and `globalThis.$dc?.<id>` use the function's 12-character identifier ID (see [Function IDs](#function-ids)).
+-   The injected globals (`$dd1`, and `$dc1` with [Exception Replay](#exception-replay)) are provided by the Browser Debugger SDK at runtime — see [Runtime requirements](./README.md#runtime-requirements).
+-   `globalThis.$dd1?.<id>` and `globalThis.$dc1?.<id>` use the function's 12-character identifier ID (see [Function IDs](#function-ids)).
 -   Examples show the default ES2020 optional-chaining output (`?.`); on build targets that don't preserve optional chaining, the plugin emits an equivalent ES2015 `&&` fallback.
 -   The per-function locals carry a numeric suffix (`$dd_p0`, and `$dd_rv0` only when a non-atomic return expression needs a temporary); the index increments for each instrumented function in a file.
--   The captured-arguments object literal (e.g. `{a, b}`) is passed to `globalThis.$dd?.<id>?.(...)` when the function has parameters, and is evaluated only when a probe is active for that function so dormant calls allocate nothing. Exit hooks only receive reassigned parameters again (merged with in-scope locals into one `frame` object; see [Reassigned parameters](#reassigned-parameters)).
+-   The captured-arguments object literal (e.g. `{a, b}`) is passed to `globalThis.$dd1?.<id>?.(...)` when the function has parameters, and is evaluated only when a probe is active for that function so dormant calls allocate nothing. Exit hooks only receive reassigned parameters again (merged with in-scope locals into one `frame` object; see [Reassigned parameters](#reassigned-parameters)).
 -   Indentation below is reformatted for readability; the real output preserves the original source layout.
 
 ## Table of content <!-- #omit in toc -->
@@ -52,7 +52,7 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd1?.U45GE08JBgfF?.({a, b}, this);
     try {
         const sum = a + b;
         return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
@@ -71,7 +71,7 @@ const double = (x) => x * 2;
 
 // After
 const double = (x) => {
-    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd1?.U45GEU9h7SMw?.({x}, this), $dd_rv0;
     try {
         return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -89,7 +89,7 @@ const getObj = (x) => ({key: x});
 
 // After
 const getObj = (x) => {
-    let $dd_p0 = globalThis.$dd?.U45GEOujVmKx?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd1?.U45GEOujVmKx?.({x}, this), $dd_rv0;
     try {
         return ($dd_rv0 = {key: x}, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -108,7 +108,7 @@ function getTime() {
 
 // After
 function getTime() {
-    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd1?.U45GErsNGaSH?.(0, this), $dd_rv0;
     try {
         return ($dd_rv0 = Date.now(), $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -130,7 +130,7 @@ function getTime() {
 
 // After
 function getTime() {
-    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this);
+    let $dd_p0 = globalThis.$dd1?.U45GErsNGaSH?.(0, this);
     try {
         const now = Date.now();
         return $dd_p0 ? $dd_p0(now, {now}) : now;
@@ -151,7 +151,7 @@ function log(msg) {
 
 // After
 function log(msg) {
-    let $dd_p0 = globalThis.$dd?.U45GEFn5bUCG?.({msg}, this);
+    let $dd_p0 = globalThis.$dd1?.U45GEFn5bUCG?.({msg}, this);
     try {
         console.log(msg);
         $dd_p0?.();
@@ -175,7 +175,7 @@ function earlyExit(x) {
 
 // After
 function earlyExit(x) {
-    let $dd_p0 = globalThis.$dd?.U45GEkcoJpRv?.({x}, this);
+    let $dd_p0 = globalThis.$dd1?.U45GEkcoJpRv?.({x}, this);
     try {
         if (!x) {
             return $dd_p0?.();
@@ -213,7 +213,7 @@ function abs(x) {
 
 // After
 function abs(x) {
-    let $dd_p0 = globalThis.$dd?.U45GECZWZ5Lk?.({x}, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd1?.U45GECZWZ5Lk?.({x}, this), $dd_rv0;
     try {
         if (x < 0) {
             return ($dd_rv0 = x * -1, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
@@ -240,7 +240,7 @@ function sign(x) {
 
 // After
 function sign(x) {
-    let $dd_p0 = globalThis.$dd?.U45GEJNmO5lc?.({x}, this);
+    let $dd_p0 = globalThis.$dd1?.U45GEJNmO5lc?.({x}, this);
     try {
         if (x > 0) {
             return $dd_p0 ? $dd_p0(1) : 1;
@@ -269,7 +269,7 @@ function f(flag) {
 
 // After
 function f(flag) {
-    let $dd_p0 = globalThis.$dd?.U45GEuYzAPjh?.({flag}, this);
+    let $dd_p0 = globalThis.$dd1?.U45GEuYzAPjh?.({flag}, this);
     try {
         if (flag) {
             return $dd_p0 ? $dd_p0(1) : 1;
@@ -299,7 +299,7 @@ function clamp(value, max) {
 
 // After
 function clamp(value, max) {
-    let $dd_p0 = globalThis.$dd?.U45GEaEzzEai?.({value, max}, this);
+    let $dd_p0 = globalThis.$dd1?.U45GEaEzzEai?.({value, max}, this);
     try {
         if (value > max) {
             value = max;
@@ -338,7 +338,7 @@ class Button extends Component {
     constructor(props) {
         let $dd_t;
         const handleClick = () => {
-            let $dd_p0 = globalThis.$dd?.U45GEOf0aHZR?.(0, $dd_t), $dd_rv0;
+            let $dd_p0 = globalThis.$dd1?.U45GEOf0aHZR?.(0, $dd_t), $dd_rv0;
             try {
                 return ($dd_rv0 = this.props.onClick(), $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
@@ -368,7 +368,7 @@ class Widget extends Base {
     constructor(items) {
         let $dd_t;
         ($dd_t = super(items.map((x) => {
-            let $dd_p0 = globalThis.$dd?.U45GETYBl6ma?.({x}, $dd_t), $dd_rv0;
+            let $dd_p0 = globalThis.$dd1?.U45GETYBl6ma?.({x}, $dd_t), $dd_rv0;
             try {
                 return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
@@ -396,7 +396,7 @@ class Widget extends Base {
     constructor(args) {
         let $dd_t;
         const init = () => {
-            let $dd_p0 = globalThis.$dd?.U45GEzIiQhnx?.(0, $dd_t), $dd_rv0;
+            let $dd_p0 = globalThis.$dd1?.U45GEzIiQhnx?.(0, $dd_t), $dd_rv0;
             try {
                 return ($dd_rv0 = ($dd_t = super(args)), $dd_p0 ? $dd_p0($dd_rv0, 0, $dd_t) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e, 0, $dd_t), $dd_e; }
@@ -425,7 +425,7 @@ class Widget extends Base {
 class Widget extends Base {
     constructor(items) {
         const double = function(x) {
-            let $dd_p0 = globalThis.$dd?.U45GEi2YPBce?.({x}, this), $dd_rv0;
+            let $dd_p0 = globalThis.$dd1?.U45GEi2YPBce?.({x}, this), $dd_rv0;
             try {
                 return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
             } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -448,7 +448,7 @@ export const double = (x) => x * 2;
 
 // After
 export const double = (x) => {
-    let $dd_p0 = globalThis.$dd?.U45GEU9h7SMw?.({x}), $dd_rv0;
+    let $dd_p0 = globalThis.$dd1?.U45GEU9h7SMw?.({x}), $dd_rv0;
     try {
         return ($dd_rv0 = x * 2, $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
     } catch ($dd_e) { throw $dd_p0?.$ddt($dd_e), $dd_e; }
@@ -458,7 +458,7 @@ export const double = (x) => {
 ## Exception Replay
 
 With [`exceptionReplay`](./README.md#livedebuggerexceptionreplay), the catch block calls
-`globalThis.$dc?.<id>` instead of `$dd_p0?.$ddt`. It runs for every exception that leaves the
+`globalThis.$dc1?.<id>` instead of `$dd_p0?.$ddt`. It runs for every exception that leaves the
 function, whether or not a probe is active, so it receives the error, invocation handle, full
 arguments, and `this`, and forwards the exception to any active probe on the handle. The rest of
 the instrumentation is the same as without Exception Replay.
@@ -472,11 +472,11 @@ function add(a, b) {
 
 // After
 function add(a, b) {
-    let $dd_p0 = globalThis.$dd?.U45GE08JBgfF?.({a, b}, this);
+    let $dd_p0 = globalThis.$dd1?.U45GE08JBgfF?.({a, b}, this);
     try {
         const sum = a + b;
         return $dd_p0 ? $dd_p0(sum, {sum}) : sum;
-    } catch ($dd_e) { throw globalThis.$dc?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
+    } catch ($dd_e) { throw globalThis.$dc1?.U45GE08JBgfF?.($dd_e, $dd_p0, {a, b}, this), $dd_e; }
 }
 ```
 
@@ -490,16 +490,16 @@ function getTime() {
 
 // After
 function getTime() {
-    let $dd_p0 = globalThis.$dd?.U45GErsNGaSH?.(0, this), $dd_rv0;
+    let $dd_p0 = globalThis.$dd1?.U45GErsNGaSH?.(0, this), $dd_rv0;
     try {
         return ($dd_rv0 = Date.now(), $dd_p0 ? $dd_p0($dd_rv0) : $dd_rv0);
-    } catch ($dd_e) { throw globalThis.$dc?.U45GErsNGaSH?.($dd_e, $dd_p0, 0, this), $dd_e; }
+    } catch ($dd_e) { throw globalThis.$dc1?.U45GErsNGaSH?.($dd_e, $dd_p0, 0, this), $dd_e; }
 }
 ```
 
 ## Function IDs
 
-`globalThis.$dd?.<id>` and `globalThis.$dc?.<id>` use the function's ID as a property name. It's
+`globalThis.$dd1?.<id>` and `globalThis.$dc1?.<id>` use the function's ID as a property name. It's
 opaque: the [symbols](./README.md#symbol-upload) that the plugin uploads say which function each
 ID stands for, in which file and on which lines.
 

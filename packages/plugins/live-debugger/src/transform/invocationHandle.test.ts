@@ -19,7 +19,7 @@ const BASE_OPTIONS: Omit<TransformOptions, 'code'> = {
 };
 
 /**
- * Callable per-invocation handle returned by `$dd.<functionId>(args?, self?)`.
+ * Callable per-invocation handle returned by `$dd1.<functionId>(args?, self?)`.
  *
  * Calling `handle(value?, frame?, self?)` records a return and returns `value`.
  * Calling `handle.$ddt(error, args?, self?)` records an uncaught throw.
@@ -56,7 +56,7 @@ interface ProbeRuntime {
 }
 
 interface RuntimeHooks {
-    $dd: Record<
+    $dd1: Record<
         string,
         (args?: Record<string, unknown> | 0, self?: unknown) => InvocationHandle | undefined
     >;
@@ -64,7 +64,7 @@ interface RuntimeHooks {
 
 /**
  * Stand-in for the Browser Debugger SDK implementing the compact callable-handle contract:
- * `globalThis.$dd.<id>(args?, self?)` returns a callable handle identifying one invocation,
+ * `globalThis.$dd1.<id>(args?, self?)` returns a callable handle identifying one invocation,
  * calling the handle reports a return with a combined `frame` (locals + reassigned params),
  * and `handle.$ddt(...)` reports a throw.
  *
@@ -105,7 +105,7 @@ const createProbeRuntime = (
         };
     };
 
-    const $dd = new global.Proxy<RuntimeHooks['$dd']>(
+    const $dd1 = new global.Proxy<RuntimeHooks['$dd1']>(
         {},
         {
             get: (_, prop) => {
@@ -168,7 +168,7 @@ const createProbeRuntime = (
         },
     );
 
-    return { runtime, hooks: { $dd } };
+    return { runtime, hooks: { $dd1 } };
 };
 
 interface RunResult {
@@ -271,7 +271,7 @@ describe('invocation handle forwarding', () => {
             const exit = runtime.exits[0];
 
             expect(exit.kind).toBe('return');
-            // The exact handle `$dd.<id>` returned must report the exit.
+            // The exact handle `$dd1.<id>` returned must report the exit.
             expect(exit.handle).toBe(entry.handle);
             expect(exit.value).toEqual(testCase.expectedValue);
             expect(output.result).toEqual(testCase.expectedValue);
@@ -314,10 +314,10 @@ describe('invocation handle forwarding', () => {
         });
 
         test.each([true, false])(
-            'should execute correctly when supportsOptionalChaining is %s (including shadowed $dd)',
+            'should execute correctly when supportsOptionalChaining is %s (including shadowed $dd1)',
             (supportsOptionalChaining) => {
                 const code =
-                    'function f(a) { const $dd = 99; if (!a) return; return !a ? 0 : a + $dd; }';
+                    'function f(a) { const $dd1 = 99; if (!a) return; return !a ? 0 : a + $dd1; }';
                 const script = 'out.a = f(1); out.b = f(0);';
                 const { runtime, output } = runInstrumented(
                     code,
