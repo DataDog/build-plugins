@@ -39,10 +39,12 @@ function buildManifest(
     const functions: AppsManifest['backend']['functions'] = {};
     for (const func of backendFunctions) {
         const labelFields = toConnectionLabelFields(func.connectionLabels);
+        // args are built into the function's script, so the server never needs them.
+        const { args, ...triggerFields } = func.triggerConfig ?? {};
         functions[encodeQueryName(func)] = {
             allowedConnectionIds: [...func.allowedConnectionIds],
             ...labelFields,
-            ...func.triggerConfig,
+            ...triggerFields,
         };
     }
 

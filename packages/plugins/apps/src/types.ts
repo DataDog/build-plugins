@@ -87,7 +87,7 @@ export type AppsManifest = {
                 connectionLabels: string[];
                 /** Only call sites with a literal `connectionId`; label-only ones are in `connectionLabels`. */
                 connectionLabelFallbacks: AppsManifestConnectionLabelFallback[];
-            } & Partial<TriggerConfig>
+            } & Partial<Omit<TriggerConfig, 'args'>>
         >;
     };
 };

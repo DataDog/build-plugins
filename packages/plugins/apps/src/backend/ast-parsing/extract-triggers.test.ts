@@ -156,13 +156,6 @@ describe('Backend Functions - extractTriggerConfigs', () => {
             expected: 'triggers[0].monitorTrigger must be an object.',
         },
         {
-            description: 'a workflow expression in args',
-            code: withConfig(
-                `{ triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }], args: { q: ['{{ Trigger }}'] } }`,
-            ),
-            expected: "args can't contain {{ or ${.",
-        },
-        {
             description: 'args that are not an object',
             code: withConfig(
                 `{ triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }], args: [1] }`,

@@ -94,6 +94,7 @@ export async function buildBackendFunctions(
                 func.absolutePath,
                 buildRoot,
                 connectionLabelsLoad.helper !== undefined,
+                func.triggerConfig,
             );
             const connectionIdCollector = createBackendConnectionIdCollector(
                 func.absolutePath,

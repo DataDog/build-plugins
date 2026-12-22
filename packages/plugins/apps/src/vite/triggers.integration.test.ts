@@ -84,7 +84,7 @@ async function buildApp(syncBackend: string, extraFiles: Record<string, string> 
 const queryName = (name: string) => encodeQueryName({ relativePath: 'sync', name });
 
 describe('Apps Plugin - backend function triggers from a real Vite build', () => {
-    test('Should write triggers and args to manifest.json only for wrapped functions', async () => {
+    test('Should write triggers to manifest.json only for wrapped functions, and build args into the script', async () => {
         const { manifest, zip } = await buildApp(`
             import { withTriggers } from '@datadog/apps-backend/triggers';
 
@@ -115,7 +115,6 @@ describe('Apps Plugin - backend function triggers from a real Vite build', () =>
                         },
                     },
                 ],
-                args: { full: true },
             },
             [queryName('plain')]: {
                 allowedConnectionIds: [],
@@ -123,13 +122,13 @@ describe('Apps Plugin - backend function triggers from a real Vite build', () =>
                 connectionLabelFallbacks: [],
             },
         });
-        // A triggered run calls the bundle with the trigger's args, as a frontend call would.
+        // A triggered run gets Workflow Automation's run context, without backendFunctionArgs.
         const bundle = await zip.file(`backend/${queryName('syncData')}.js`)?.async('string');
         const bundleDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dd-apps-triggers-bundle-'));
         const bundlePath = path.join(bundleDir, 'bundle.mjs');
         try {
             await fs.writeFile(bundlePath, bundle ?? '');
-            const script = `const { main } = await import(${JSON.stringify(bundlePath)}); process.stdout.write(await main({ backendFunctionArgs: [{ full: true }] }));`;
+            const script = `const { main } = await import(${JSON.stringify(bundlePath)}); process.stdout.write(await main({ WorkflowId: 'wf-1', Source: { type: 'scheduled' } }));`;
             const output = execFileSync(process.execPath, ['--input-type=module', '-e', script]);
             expect(output.toString()).toBe('synced:true');
         } finally {

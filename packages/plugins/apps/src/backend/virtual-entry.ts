@@ -11,36 +11,37 @@ import {
     isActionCatalogInstalled,
     isDatadogAppsBackendInstalled,
 } from './shared';
+import type { TriggerConfig } from './types';
 
 // An alias, so an export named like one of the entry's own imports can't redeclare it.
 export const BACKEND_FUNCTION_ALIAS = '__ddBackendFunction';
 
 /**
- * A triggered run (a Workflow Automation trigger, through the datadog-apps-function template) gets
- * the app's context in $.Variables.datadogApps rather than at the top of $, so the function step also
- * sees the event in $.Trigger. Only the args are taken from it: Workflow Automation's own $.Source says
- * what started the run (mcp, monitor, scheduled...) and already has the users the SDK needs. A
- * scheduled run has no initiator, so it gets the run-as user, as an app call by that user would.
+ * A triggered run gets Workflow Automation's run context, since the datadog-apps-function template
+ * sets no context, so `$` has no backendFunctionArgs and the function's args are built in here. Its
+ * $.Source says what started the run (mcp, monitor, scheduled...) and has the users the SDK needs,
+ * but a scheduled run's initiator is empty, so it gets the run-as user, as an app call by them would.
  */
-export const TRIGGERED_RUN_CONTEXT_SNIPPET = `\
-    const __ddApp = $.Variables?.datadogApps;
-    if (__ddApp) {
-        const __ddSource = $.Source?.runAsUser?.id
-            ? { ...$.Source, initiator: $.Source.initiator?.id ? $.Source.initiator : $.Source.runAsUser }
-            : __ddApp.Source;
-        $ = { ...$, backendFunctionArgs: __ddApp.backendFunctionArgs, Source: __ddSource };
+function triggeredRunContextSnippet(args: TriggerConfig['args']): string {
+    return `\
+    if ($.WorkflowId) {
+        const __ddSource = $.Source?.initiator?.id ? $.Source : { ...$.Source, initiator: $.Source?.runAsUser };
+        $ = { ...$, backendFunctionArgs: [${JSON.stringify(args ?? {})}], Source: __ddSource };
     }`;
+}
 
 /**
  * Generate the virtual entry source for a backend function.
  * The host bundler resolves imports, so no export-stripping is needed.
  * `hasConnectionLabelsHelper` is whether action-catalog's connection label helper loaded.
+ * `triggerConfig` is set when the function is wrapped in `withTriggers()`.
  */
 export function generateVirtualEntryContent(
     functionName: string,
     entryPath: string,
     projectRoot: string,
     hasConnectionLabelsHelper: boolean,
+    triggerConfig?: TriggerConfig,
 ): string {
     const lines: string[] = [];
     const hasDatadogAppsBackendRuntime = isDatadogAppsBackendInstalled(projectRoot);
@@ -63,7 +64,9 @@ export function generateVirtualEntryContent(
     lines.push('');
     lines.push('/** @param {import("./context.types").Context} $ */');
     lines.push('export async function main($) {');
-    lines.push(TRIGGERED_RUN_CONTEXT_SNIPPET);
+    if (triggerConfig) {
+        lines.push(triggeredRunContextSnippet(triggerConfig.args));
+    }
     lines.push('    globalThis.$ = $;');
     lines.push('');
     if (hasDatadogAppsBackendRuntime) {

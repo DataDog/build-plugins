@@ -77,16 +77,6 @@ function rejectUnknownKeys(value: JsonObject, allowed: Set<string>, where: strin
     }
 }
 
-const hasWorkflowExpression = (value: JsonValue): boolean => {
-    if (typeof value === 'string') {
-        return value.includes('{{') || value.includes('${');
-    }
-    if (Array.isArray(value)) {
-        return value.some(hasWorkflowExpression);
-    }
-    return isJsonObject(value) && Object.values(value).some(hasWorkflowExpression);
-};
-
 /**
  * Checks the config's shape: each trigger is one Workflow Automation trigger in its public shape,
  * e.g. `{ scheduleTrigger: {...} }`. Workflow Automation validates the trigger itself at release.
@@ -125,10 +115,6 @@ export function validateTriggerConfig(config: JsonValue, where: string): Trigger
     if (args !== undefined) {
         if (!isJsonObject(args)) {
             throw new Error(`${where}: args must be an object.`);
-        }
-        // The workflow stores args in a step where Workflow Automation rejects expressions.
-        if (hasWorkflowExpression(args)) {
-            throw new Error(`${where}: args can't contain {{ or \${.`);
         }
     }
     if (handle !== undefined && (typeof handle !== 'string' || !HANDLE_PATTERN.test(handle))) {
