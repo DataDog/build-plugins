@@ -800,6 +800,31 @@ describe('Error Tracking Plugin Sourcemaps', () => {
             rmSync(tempDir);
         });
 
+        test('Should count every sourcemap that shares an unchecked debug ID', async () => {
+            const { sourcemaps, tempDir } = addDebugIdSourcemaps(
+                'dd-build-plugins-duplicate-check-shared-debug-id',
+                [otherDebugId, otherDebugId],
+            );
+            getExistingDebugIdsMock.mockResolvedValue(
+                getCheckResult([], [{ debugIds: [otherDebugId], error: new Error('HTTP 503') }]),
+            );
+
+            await sendSourcemaps(
+                sourcemaps,
+                getDebugIdSourcemapsConfiguration(),
+                senderContextMock,
+                mockLogger,
+            );
+
+            expect(doRequestMock).toHaveBeenCalledTimes(2);
+            expect(mockLogFn).toHaveBeenCalledWith(
+                'Could not check 2/2 sourcemaps for existing copies, uploading them: HTTP 503',
+                'warn',
+            );
+
+            rmSync(tempDir);
+        });
+
         test('Should upload everything when the duplicate check throws', async () => {
             const { sourcemaps, tempDir } = addDebugIdSourcemaps(
                 'dd-build-plugins-duplicate-check-failure',

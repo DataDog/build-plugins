@@ -4,6 +4,7 @@
 
 import { getCheckExistsBatches } from '@datadog/sourcemaps-shared';
 import { doRequest, getOriginHeaders } from '@dd/core/helpers/request';
+import PQueue from 'p-queue';
 
 // The endpoint usually answers well under a second, but on the client a request can also wait
 // on connection setup or on an event loop kept busy by the rest of the build. Give it a few
@@ -54,26 +55,6 @@ export type CheckExistsResult = {
 
 const toError = (error: unknown): Error =>
     error instanceof Error ? error : new Error(String(error));
-
-// Runs `task` over every item, with at most `concurrency` of them in flight.
-const runWithConcurrency = async <T>(
-    items: T[],
-    concurrency: number,
-    task: (item: T) => Promise<void>,
-): Promise<void> => {
-    let nextIndex = 0;
-    const runNext = async (): Promise<void> => {
-        while (nextIndex < items.length) {
-            const item = items[nextIndex];
-            nextIndex += 1;
-            // eslint-disable-next-line no-await-in-loop
-            await task(item);
-        }
-    };
-    const workerCount = Math.min(concurrency, items.length);
-    const workers = Array.from({ length: workerCount }, runNext);
-    await Promise.all(workers);
-};
 
 // Asks Datadog which of the debug IDs it already holds a sourcemap for.
 // Never throws for a failed batch: it is reported in `failures` instead, so the caller can
@@ -153,7 +134,10 @@ export const getExistingDebugIds = async (
         }
     };
 
-    await runWithConcurrency(batches, CHECK_EXISTS_CONCURRENCY, checkBatch);
+    // @ts-expect-error PQueue's default isn't typed.
+    const Queue = PQueue.default ? PQueue.default : PQueue;
+    const queue = new Queue({ concurrency: CHECK_EXISTS_CONCURRENCY });
+    await queue.addAll(batches.map((batch) => () => checkBatch(batch)));
 
     return result;
 };

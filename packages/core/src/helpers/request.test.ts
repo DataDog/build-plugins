@@ -433,16 +433,18 @@ describe('Request Helpers', () => {
                 });
 
             // Answers right away, then stalls the body until the request's signal aborts.
-            const stallBody = async (_input: unknown, init?: FetchInit) => {
-                const body = new ReadableStream({
-                    start(controller) {
-                        init?.signal?.addEventListener('abort', () => {
-                            controller.error(init.signal?.reason);
-                        });
-                    },
-                });
-                return new Response(body);
-            };
+            const stallBody =
+                (status = 200) =>
+                async (_input: unknown, init?: FetchInit) => {
+                    const body = new ReadableStream({
+                        start(controller) {
+                            init?.signal?.addEventListener('abort', () => {
+                                controller.error(init.signal?.reason);
+                            });
+                        },
+                    });
+                    return new Response(body, { status });
+                };
 
             const getSignal = (fetchImpl: jest.Mock, callIndex: number): AbortSignal =>
                 fetchImpl.mock.calls[callIndex][1].signal;
@@ -482,7 +484,7 @@ describe('Request Helpers', () => {
                 const { doRequest } = await import('@dd/core/helpers/request');
                 const fetchImpl = jest
                     .fn()
-                    .mockImplementationOnce(stallBody)
+                    .mockImplementationOnce(stallBody())
                     .mockResolvedValueOnce(new Response('{"data":"ok"}'));
 
                 const response = await doRequest({
@@ -546,6 +548,78 @@ describe('Request Helpers', () => {
                 ).rejects.toBe(abortReason);
                 expect(fetchImpl).toHaveBeenCalledTimes(1);
                 expect(onRetry).not.toHaveBeenCalled();
+            });
+
+            test('Should not retry a timeout while reading an error body when retryFetchErrors is off', async () => {
+                const { doRequest } = await import('@dd/core/helpers/request');
+                const fetchImpl = jest.fn().mockImplementation(stallBody(503));
+                const onRetry = jest.fn();
+
+                await expect(
+                    doRequest({
+                        url: API_URL,
+                        timeout: 20,
+                        retries: 3,
+                        minTimeout: 1,
+                        maxTimeout: 1,
+                        onRetry,
+                        fetchImpl,
+                    }),
+                ).rejects.toThrow('Request timed out after 20ms.');
+                expect(fetchImpl).toHaveBeenCalledTimes(1);
+                expect(onRetry).not.toHaveBeenCalled();
+            });
+
+            test('Should not retry when the caller signal aborts while reading an error body', async () => {
+                const { doRequest } = await import('@dd/core/helpers/request');
+                const controller = new AbortController();
+                const abortReason = new Error('Cancelled by the caller.');
+                const onRetry = jest.fn();
+                const fetchImpl = jest.fn().mockImplementation(async (input, init) => {
+                    const response = await stallBody(503)(input, init);
+                    setImmediate(() => controller.abort(abortReason));
+                    return response;
+                });
+
+                await expect(
+                    doRequest({
+                        url: API_URL,
+                        timeout: 1000,
+                        retries: 3,
+                        retryFetchErrors: true,
+                        minTimeout: 1,
+                        maxTimeout: 1,
+                        signal: controller.signal,
+                        onRetry,
+                        fetchImpl,
+                    }),
+                ).rejects.toBe(abortReason);
+                expect(fetchImpl).toHaveBeenCalledTimes(1);
+                expect(onRetry).not.toHaveBeenCalled();
+            });
+
+            test('Should stop waiting on a retry backoff when the caller signal aborts', async () => {
+                const { doRequest } = await import('@dd/core/helpers/request');
+                const controller = new AbortController();
+                const abortReason = new Error('Cancelled by the caller.');
+                const fetchImpl = jest.fn().mockRejectedValue(new TypeError('fetch failed'));
+
+                await expect(
+                    doRequest({
+                        url: API_URL,
+                        retries: 3,
+                        retryFetchErrors: true,
+                        minTimeout: 1,
+                        maxTimeout: 1,
+                        signal: controller.signal,
+                        // Called right before the backoff starts.
+                        onRetry: () => controller.abort(abortReason),
+                        fetchImpl,
+                    }),
+                ).rejects.toBe(abortReason);
+                // Let the backoff expire: the next attempt must not send anything.
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                expect(fetchImpl).toHaveBeenCalledTimes(1);
             });
 
             test('Should not start the deadline before the body is ready', async () => {

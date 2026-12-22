@@ -7,9 +7,6 @@ import { doRequest } from '@dd/core/helpers/request';
 import {
     CHECK_EXISTS_CONCURRENCY,
     CHECK_EXISTS_MAX_RETRY_DELAY_MS,
-    CHECK_EXISTS_MIN_RETRY_DELAY_MS,
-    CHECK_EXISTS_RETRIES,
-    CHECK_EXISTS_TIMEOUT_MS,
     CHECK_EXISTS_TOTAL_TIMEOUT_MS,
     getCheckExistsUrl,
     getExistingDebugIds,
@@ -140,26 +137,6 @@ describe('Error Tracking Plugin check-exists', () => {
 
             expect(doRequestMock).toHaveBeenCalledTimes(1);
             expect(await getRequestBody(0)).toBe(getExpectedBody(['debug-id-1']));
-        });
-
-        test('Should bound each attempt and retry it with backoff', async () => {
-            doRequestMock.mockResolvedValue({ data: { attributes: { results: {} } } });
-            const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
-
-            await getExistingDebugIds(['debug-id-1'], contextMock);
-
-            const opts = doRequestMock.mock.calls[0][0];
-            expect(opts.timeout).toBe(CHECK_EXISTS_TIMEOUT_MS);
-            expect(opts.retries).toBe(CHECK_EXISTS_RETRIES);
-            expect(opts.retryFetchErrors).toBe(true);
-            expect(opts.minTimeout).toBe(CHECK_EXISTS_MIN_RETRY_DELAY_MS);
-            expect(opts.maxTimeout).toBe(CHECK_EXISTS_MAX_RETRY_DELAY_MS);
-            // A single deadline covers the whole check, retries included.
-            expect(timeoutSpy).toHaveBeenCalledTimes(1);
-            expect(timeoutSpy).toHaveBeenCalledWith(CHECK_EXISTS_TOTAL_TIMEOUT_MS);
-            expect(opts.signal).toBe(timeoutSpy.mock.results[0].value);
-
-            timeoutSpy.mockRestore();
         });
 
         test('Should not request anything without debug IDs', async () => {
@@ -312,6 +289,60 @@ describe('Error Tracking Plugin check-exists', () => {
             }
 
             timeoutSpy.mockRestore();
+        });
+
+        test('Should stop a retry backoff at the overall deadline and keep finished batches', async () => {
+            jest.useFakeTimers();
+            const { doRequest: realDoRequest } = jest.requireActual('@dd/core/helpers/request');
+            doRequestMock.mockImplementation(realDoRequest);
+            const deadline = new AbortController();
+            const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+            const timeoutSpy = jest
+                .spyOn(AbortSignal, 'timeout')
+                .mockImplementation((ms) =>
+                    ms === CHECK_EXISTS_TOTAL_TIMEOUT_MS ? deadline.signal : originalTimeout(ms),
+                );
+            const debugIds = getDebugIds(2000);
+            const failedDebugIds = debugIds.slice(1000);
+            const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
+                const requested: string[] = JSON.parse(String(init?.body)).data.attributes
+                    .debug_ids;
+                if (requested[0] === failedDebugIds[0]) {
+                    throw new TypeError('fetch failed');
+                }
+                const results = Object.fromEntries(requested.map((debugId) => [debugId, true]));
+                return new Response(JSON.stringify({ data: { attributes: { results } } }));
+            });
+
+            try {
+                const resultPromise = getExistingDebugIds(debugIds, contextMock);
+                // Both batches have been sent once, and the failed one waits on its backoff:
+                // timers don't run until they are advanced.
+                await jest.advanceTimersByTimeAsync(0);
+                expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+                deadline.abort();
+                const { existingDebugIds, failures, retries } = await resultPromise;
+
+                expect(existingDebugIds).toEqual(new Set(debugIds.slice(0, 1000)));
+                expect(failures).toEqual([
+                    {
+                        debugIds: failedDebugIds,
+                        error: new Error(
+                            `The duplicate check did not complete within ${CHECK_EXISTS_TOTAL_TIMEOUT_MS}ms.`,
+                        ),
+                    },
+                ]);
+                expect(retries).toBe(1);
+
+                // The interrupted retry never sends its request.
+                await jest.advanceTimersByTimeAsync(CHECK_EXISTS_MAX_RETRY_DELAY_MS);
+                expect(fetchSpy).toHaveBeenCalledTimes(2);
+            } finally {
+                fetchSpy.mockRestore();
+                timeoutSpy.mockRestore();
+                jest.useRealTimers();
+            }
         });
     });
 });

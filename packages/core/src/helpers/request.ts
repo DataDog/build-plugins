@@ -140,6 +140,18 @@ const getAttemptSignal = (
     return signal ?? timeoutSignal;
 };
 
+// Settles as soon as `signal` aborts, rather than once a retry wakes up from its backoff.
+const rejectOnAbort = <T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> => {
+    if (!signal || signal.aborted) {
+        return promise;
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    });
+};
+
 // Do a retriable fetch.
 export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
     const {
@@ -161,7 +173,14 @@ export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
         minTimeout: opts.minTimeout,
     };
 
-    return retry(async (bail: (e: Error) => void, attempt: number) => {
+    const retryPromise = retry(async (bail: (e: Error) => void, attempt: number) => {
+        // The caller cancelled during the backoff: don't start another attempt.
+        if (attempt > 1 && signal?.aborted) {
+            bail(signal.reason);
+            // bail rejects the retry promise; return to stop this attempt.
+            return {} as T;
+        }
+
         let response: Response;
         let requestInit: RequestInit;
         let requestHeaders: RequestInit['headers'];
@@ -216,6 +235,18 @@ export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
             }
             return new Error(`Request timed out after ${timeout}ms.`, { cause });
         };
+        // Cancellation and this attempt's deadline also apply while a body is streaming in.
+        // Returns undefined when neither caused `error`.
+        const getAbortOutcome = (error: unknown): { error: Error; retry: boolean } | undefined => {
+            if (signal?.aborted) {
+                return { error: signal.reason ?? error, retry: false };
+            }
+            const timeoutError = getTimeoutError(error);
+            if (timeoutError) {
+                return { error: timeoutError, retry: retryFetchErrors };
+            }
+            return undefined;
+        };
 
         try {
             response = await fetchImpl(url, {
@@ -243,8 +274,17 @@ export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
                 if (details) {
                     errorMessage += `\n${details}`;
                 }
-            } catch {
-                // Ignore if body cannot be read.
+            } catch (error: unknown) {
+                const abortOutcome = getAbortOutcome(error);
+                if (abortOutcome?.retry) {
+                    throw abortOutcome.error;
+                }
+                if (abortOutcome) {
+                    bail(abortOutcome.error);
+                    // bail rejects the retry promise; return to stop this attempt.
+                    return {} as T;
+                }
+                // Otherwise ignore that the body cannot be read, and handle the status below.
             }
             // A proxy or intake that doesn't accept zstd: retry, as the next body will be gzipped.
             if (response.status === 415 && contentEncoding === 'zstd') {
@@ -275,15 +315,16 @@ export const doRequest = async <T>(opts: RequestOpts): Promise<T> => {
 
             return result as T;
         } catch (error: any) {
-            // The deadline can also expire while the body is still streaming in.
-            const timeoutError = getTimeoutError(error);
-            if (retryFetchErrors && timeoutError) {
-                throw timeoutError;
+            const abortOutcome = getAbortOutcome(error);
+            if (abortOutcome?.retry) {
+                throw abortOutcome.error;
             }
             // We don't want to retry on parsing errors.
-            bail(timeoutError ?? error);
+            bail(abortOutcome?.error ?? error);
             // bail rejects the retry promise; return to stop this attempt.
             return {} as T;
         }
     }, retryOpts);
+
+    return rejectOnAbort(retryPromise, signal);
 };

@@ -224,10 +224,11 @@ const getDuplicateDebugIds = async (
         );
 
         if (failures.length > 0) {
-            const uncheckedCount = failures.reduce(
-                (count, failure) => count + failure.debugIds.length,
-                0,
-            );
+            // Batches hold unique debug IDs, but several sourcemaps can share one: count the maps.
+            const uncheckedDebugIds = new Set(failures.flatMap((failure) => failure.debugIds));
+            const uncheckedCount = debugIds.filter((debugId) =>
+                uncheckedDebugIds.has(debugId),
+            ).length;
             const failureMessages = failures.map(({ error }) => error.message);
             const uniqueFailureMessages = new Set(failureMessages);
             const errorsSummary = [...uniqueFailureMessages].join(' | ');

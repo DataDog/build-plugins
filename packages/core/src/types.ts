@@ -354,6 +354,7 @@ export type RequestOpts = {
     retries?: number;
     minTimeout?: number;
     maxTimeout?: number;
+    // Cancels the whole call, including a retry waiting on its backoff.
     signal?: AbortSignal;
     // Aborts each attempt after this many milliseconds, unlike `signal` which covers all of them.
     // A timed out attempt is only retried with `retryFetchErrors`, as the server may have seen it.
