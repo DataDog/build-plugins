@@ -48,7 +48,7 @@
         "glob": "14.0.6",
         "jszip": "3.10.1",
         "picomatch": "4.0.7",
-        "semver": "7.7.2"
+        "semver": "7.8.6"
     },
     "devDependencies": {
         "@types/eslint-scope": "3.7.7",
