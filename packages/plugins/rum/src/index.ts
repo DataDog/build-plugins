@@ -47,6 +47,42 @@ export const getPlugins: GetPlugins = ({ options, context }) => {
         });
     }
 
+    // Register the privacy helpers before the SDK so they run first in the injected module.
+    if (validatedOptions.privacy) {
+        // Inject a single item, even when Vite resolves the config several times
+        // (multi-environment builds, shared worker plugins, server restarts),
+        // an extra copy would reset the allowlist that was built from `$DD_A_Q`.
+        const privacyHelpers: {
+            type: 'file';
+            value: string;
+            position: InjectPosition.BEFORE | InjectPosition.MIDDLE;
+        } = {
+            type: 'file',
+            position: InjectPosition.BEFORE,
+            value: path.join(__dirname, './privacy-helpers.js'),
+        };
+        context.inject(privacyHelpers);
+
+        const privacyPlugin = getPrivacyPlugin(validatedOptions.privacy, context);
+        const privacyVite = privacyPlugin.vite;
+        privacyPlugin.vite = {
+            ...privacyVite,
+            config(config, env) {
+                // `vite serve` never renders chunks, so a BEFORE injection is never served there.
+                // Load the helpers through the injected module that Vite links from the HTML.
+                // `vite preview` also reports `serve`, but it serves the built files.
+                privacyHelpers.position =
+                    env.command === 'serve' && !env.isPreview
+                        ? InjectPosition.MIDDLE
+                        : InjectPosition.BEFORE;
+                const hook = privacyVite?.config;
+                const handler = typeof hook === 'function' ? hook : hook?.handler;
+                return handler?.call(this, config, env);
+            },
+        };
+        plugins.push(privacyPlugin);
+    }
+
     // NOTE: These files are built from "@dd/tools/rollupConfig.mjs" and available in the distributed package.
     if (validatedOptions.sdk) {
         // Inject the SDK from the CDN.
@@ -64,32 +100,6 @@ export const getPlugins: GetPlugins = ({ options, context }) => {
             position: InjectPosition.MIDDLE,
             value: getInjectionValue(validatedOptions as RumOptionsWithSdk, context),
         });
-    }
-
-    if (validatedOptions.privacy) {
-        const privacyHelpers = path.join(__dirname, './privacy-helpers.js');
-        const privacyPlugin = getPrivacyPlugin(validatedOptions.privacy, context);
-        if (context.bundler.name === 'vite') {
-            privacyPlugin.vite = {
-                configResolved({ command }) {
-                    // `vite serve` never renders chunks, so a BEFORE injection is never served.
-                    // Load the helpers through the injected entry module instead.
-                    context.inject({
-                        type: 'file',
-                        position:
-                            command === 'serve' ? InjectPosition.MIDDLE : InjectPosition.BEFORE,
-                        value: privacyHelpers,
-                    });
-                },
-            };
-        } else {
-            context.inject({
-                type: 'file',
-                position: InjectPosition.BEFORE,
-                value: privacyHelpers,
-            });
-        }
-        plugins.push(privacyPlugin);
     }
 
     return plugins;

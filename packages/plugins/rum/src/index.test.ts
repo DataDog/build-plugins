@@ -12,6 +12,7 @@ import {
     getGetPluginsArg,
 } from '@dd/tests/_jest/helpers/mocks';
 import path from 'path';
+import { resolveConfig as resolveViteConfig } from 'vite';
 
 // Mock getInjectionvalue @dd/rum-plugin/sdk to return a given string.
 const injectionValue = 'DD_RUM INITIALIZATION';
@@ -82,42 +83,78 @@ describe('RUM Plugin', () => {
 
     describe('Privacy helpers', () => {
         const privacyHelpers = path.resolve('../plugins/rum/src/privacy-helpers.js');
-        const setup = (bundlerName: 'esbuild' | 'vite') => {
-            const injectSpy = jest.fn((_item: ToInjectItem) => {});
+        const setup = (rum: RumOptions = { privacy: {} }) => {
+            const injected: ToInjectItem[] = [];
             const plugins = getPlugins(
                 getGetPluginsArg(
-                    { ...defaultPluginOptions, rum: { privacy: {} } },
-                    getContextMock({
-                        inject: injectSpy,
-                        bundler: { name: bundlerName, version: 'FAKE_VERSION', outDir: '' },
-                    }),
+                    { ...defaultPluginOptions, rum },
+                    getContextMock({ inject: (item) => injected.push(item) }),
                 ),
             );
-            const configResolved = (command: 'build' | 'serve') =>
-                (
-                    plugins[0].vite as { configResolved: (config: { command: string }) => void }
-                ).configResolved({ command });
-            return { injectSpy, configResolved };
+            const resolveConfig = async (env: {
+                command: 'build' | 'serve';
+                isPreview?: boolean;
+            }) => {
+                // Let Vite call the plugin's config hook.
+                await resolveViteConfig(
+                    {
+                        configFile: false,
+                        logLevel: 'silent',
+                        plugins: [{ name: 'rum-privacy', ...plugins[0].vite }],
+                    },
+                    env.command,
+                    undefined,
+                    undefined,
+                    env.isPreview,
+                );
+            };
+            const getHelpers = () => injected.filter((item) => item.value === privacyHelpers);
+            return { injected, getHelpers, resolveConfig };
         };
 
-        test('Should inject the helpers BEFORE outside of Vite', () => {
-            const { injectSpy } = setup('esbuild');
-            expect(injectSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ value: privacyHelpers, position: InjectPosition.BEFORE }),
-            );
+        test('Should inject the helpers BEFORE by default', () => {
+            const { getHelpers } = setup();
+            expect(getHelpers()).toEqual([
+                expect.objectContaining({ type: 'file', position: InjectPosition.BEFORE }),
+            ]);
+        });
+
+        test('Should inject the helpers before the SDK', () => {
+            const { injected } = setup({ privacy: {}, sdk: { applicationId: 'app-id' } });
+            expect(injected.map((item) => item.value)).toEqual([
+                privacyHelpers,
+                path.resolve('../plugins/rum/src/rum-browser-sdk.js'),
+                injectionValue,
+            ]);
         });
 
         test.each([
-            ['build', InjectPosition.BEFORE],
-            ['serve', InjectPosition.MIDDLE],
-        ] as const)('Should inject the helpers for vite %s', (command, position) => {
-            const { injectSpy, configResolved } = setup('vite');
-            expect(injectSpy).not.toHaveBeenCalled();
-            configResolved(command);
-            expect(injectSpy).toHaveBeenCalledTimes(1);
-            expect(injectSpy).toHaveBeenCalledWith(
-                expect.objectContaining({ value: privacyHelpers, position }),
-            );
+            { description: 'vite build', command: 'build', expected: InjectPosition.BEFORE },
+            { description: 'vite serve', command: 'serve', expected: InjectPosition.MIDDLE },
+            {
+                description: 'vite preview',
+                command: 'serve',
+                isPreview: true,
+                expected: InjectPosition.BEFORE,
+            },
+        ] as const)(
+            'Should inject the helpers $expected for $description',
+            async ({ command, isPreview, expected }) => {
+                const { getHelpers, resolveConfig } = setup();
+                await resolveConfig({ command, isPreview });
+                expect(getHelpers()).toEqual([expect.objectContaining({ position: expected })]);
+            },
+        );
+
+        test('Should inject the helpers once when Vite resolves the config several times', async () => {
+            const { getHelpers, resolveConfig } = setup();
+            // Like Vite environments sharing plugins, or a dev server restart.
+            await resolveConfig({ command: 'build' });
+            await resolveConfig({ command: 'serve' });
+            await resolveConfig({ command: 'serve' });
+            expect(getHelpers()).toEqual([
+                expect.objectContaining({ position: InjectPosition.MIDDLE }),
+            ]);
         });
     });
 });
