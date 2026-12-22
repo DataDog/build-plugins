@@ -143,7 +143,11 @@ export const prepareInjections = async (
         ...item,
         position: item.position ?? InjectPosition.BEFORE,
     });
-    contentsToInject.push(
+    // Replace, don't append: a plugin instance can prepare its injections more than once
+    // (watch rebuilds, Vite environments sharing plugins, dev server restarts).
+    contentsToInject.splice(
+        0,
+        contentsToInject.length,
         ...dynamicPerChunk.map(normalize),
         ...resolvedStaticInject.map(normalize),
     );
