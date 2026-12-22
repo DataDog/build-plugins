@@ -2,6 +2,28 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+export type JsonValue =
+    | string
+    | number
+    | boolean
+    | null
+    | JsonValue[]
+    | { [key: string]: JsonValue };
+
+type JsonObject = { [key: string]: JsonValue };
+
+/** One Workflow Automation trigger in its public shape, e.g. `{ scheduleTrigger: {...} }`. */
+export type Trigger = { [kind: string]: JsonObject };
+
+/** The literal config passed to `withTriggers()` from `@datadog/apps-backend/triggers`. */
+export interface TriggerConfig {
+    triggers: Trigger[];
+    /** Passed as the function's only argument on every triggered run. */
+    args?: { [key: string]: JsonValue };
+    /** The workflow's handle, which triggers that start from a mention find it by. */
+    handle?: string;
+}
+
 export interface BackendFunction {
     /** Relative path from project root to the .backend.ts file (without extension) */
     relativePath: string;
@@ -11,6 +33,8 @@ export interface BackendFunction {
     absolutePath: string;
     /** Connection IDs this backend function is allowed to use. */
     allowedConnectionIds: string[];
+    /** Set when the function is exported wrapped in `withTriggers()`. */
+    triggerConfig?: TriggerConfig;
 }
 
 export interface ConnectionLabelCallSite {

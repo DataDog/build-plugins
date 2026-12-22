@@ -2,6 +2,8 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+/* global globalThis */
+
 import * as shared from '@dd/apps-plugin/backend/shared';
 import {
     BACKEND_FUNCTION_ALIAS,
@@ -350,5 +352,91 @@ describe('Backend Functions - args round-trip via $.backendFunctionArgs', () => 
         const main = buildMainFromSource(source, handler);
         await main({});
         expect(received).toEqual([]);
+    });
+
+    const kelly = { id: 'u-1', orgId: 'o-1', name: 'Kelly', email: 'k@example.com' };
+    const triggerConfig = {
+        triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }],
+        args: { full: true },
+    };
+    const run = async ($: Record<string, unknown>, config: typeof triggerConfig | undefined) => {
+        const source = generateVirtualEntryContent(
+            'myHandler',
+            '/src/handler.ts',
+            PROJECT_ROOT,
+            false,
+            config,
+        );
+        let received: unknown[] | undefined;
+        let seen: Record<string, unknown> | undefined;
+        const handler = (...args: unknown[]) => {
+            received = args;
+            seen = (globalThis as { $?: Record<string, unknown> }).$;
+            return 'ok';
+        };
+        await buildMainFromSource(source, handler)($);
+        delete (globalThis as { $?: unknown }).$;
+        return { received, seen };
+    };
+
+    test("Should call a triggered run with the config's args and keep Workflow Automation's context", async () => {
+        const wfaSource = {
+            type: 'mcp',
+            mcp: { invocation_context: 'demo' },
+            initiator: kelly,
+            runAsUser: kelly,
+        };
+        const { received, seen } = await run(
+            { WorkflowId: 'wf-1', Source: wfaSource, Trigger: { input: 1 } },
+            triggerConfig,
+        );
+
+        expect(received).toEqual([{ full: true }]);
+        expect(seen?.Source).toEqual(wfaSource);
+        expect(seen?.Trigger).toEqual({ input: 1 });
+    });
+
+    test('Should call a triggered run with {} when the config has no args', async () => {
+        const { received } = await run(
+            { WorkflowId: 'wf-1', Source: { initiator: kelly, runAsUser: kelly } },
+            { triggers: triggerConfig.triggers } as typeof triggerConfig,
+        );
+
+        expect(received).toEqual([{}]);
+    });
+
+    test('Should use the run-as user as the initiator of a scheduled run', async () => {
+        const empty = { id: '', orgId: '', name: '', email: '' };
+        const { seen } = await run(
+            {
+                WorkflowId: 'wf-1',
+                Source: { type: 'scheduled', initiator: empty, runAsUser: kelly },
+            },
+            triggerConfig,
+        );
+
+        expect(seen?.Source).toEqual({ type: 'scheduled', initiator: kelly, runAsUser: kelly });
+    });
+
+    test("Should call a triggered function from the app with the app's args", async () => {
+        const appSource = { initiator: kelly, runAsUser: kelly };
+        const { received, seen } = await run(
+            { backendFunctionArgs: ['from the app'], Source: appSource },
+            triggerConfig,
+        );
+
+        expect(received).toEqual(['from the app']);
+        expect(seen?.Source).toEqual(appSource);
+    });
+
+    test('Should leave out the triggered run code for a function without triggers', () => {
+        const source = generateVirtualEntryContent(
+            'myHandler',
+            '/src/handler.ts',
+            PROJECT_ROOT,
+            false,
+        );
+
+        expect(source).not.toContain('WorkflowId');
     });
 });

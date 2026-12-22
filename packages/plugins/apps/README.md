@@ -12,6 +12,7 @@ It needs Vite 6.4 or later: on an older Vite, it stops every Vite command with a
 <!-- #toc -->
 -   [Configuration](#configuration)
 -   [Backend functions](#backend-functions)
+    -   [Triggered backend functions](#triggered-backend-functions)
     -   [Backend functions from packages](#backend-functions-from-packages)
 -   [Development server authentication](#development-server-authentication)
 -   [Development server requests](#development-server-requests)
@@ -47,6 +48,35 @@ apps?: {
 ## Backend functions
 
 Each named export of a `.backend.ts` (or `.tsx`, `.js`, `.jsx`) module in your app is a backend function. The frontend gets a proxy that executes it through Datadog. `vite build` bundles each function on its own into the package. `vite dev` executes it locally through `/__dd/executeAction`. Static checks reject globals the [Node backend runtime](#backend-function-runtime) lacks in backend code and the modules it imports. Static `connectionId`s passed to `@datadog/action-catalog` calls become the function's allowed connections.
+
+### Triggered backend functions
+
+A backend function can also run on a Workflow Automation trigger, such as a schedule or an incident. Wrap it in `withTriggers` from `@datadog/apps-backend/triggers` and export the result as a `const`:
+
+```ts
+import { withTriggers } from '@datadog/apps-backend/triggers';
+
+export const syncData = withTriggers(
+    async function syncData(args: { full: boolean }) {
+        // ...
+    },
+    {
+        triggers: [{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY', overlapBehavior: 'EXCLUSIVE_RUN' } }],
+        args: { full: true },
+    },
+);
+```
+
+`withTriggers` returns the function unchanged, so the frontend still calls it like any other backend function, in `vite dev` too. `vite build` reads the config, writes `triggers` and `handle` to the function's entry in `manifest.json`, and builds `args` into the function's script; on release, Datadog runs the function on those triggers with `args` as its only argument.
+
+-   Write the config as a literal: strings, numbers, booleans, `null`, arrays and objects only, no variables, spreads, calls or template strings with expressions. Import `withTriggers` by name, renamed, or through a namespace import, and call it only as the value of an `export const` in the `.backend.*` file itself, with a static `import`. Importing it in any other module the function bundles fails the build, including another `.backend.*` file or a package.
+-   Like any backend function, a triggered one is only built when the app imports its `.backend.*` file. A file nothing imports isn't packaged, so its triggers don't run.
+-   Each entry of `triggers` is one public Workflow Automation trigger, in the shape of `spec.triggers` in its API, e.g. `{ scheduleTrigger: { rruleExpression: 'FREQ=HOURLY' } }` or `{ incidentCreatedTrigger: {} }`. A function can have several. The `Trigger` type from `@datadog/apps-backend/triggers` lists the public triggers and their fields; the build only checks that each entry has exactly one `<kind>Trigger` object. Leave out `startStepNames`; Datadog sets it.
+-   `args`, when given, must be an object. A triggered run without them gets `{}`.
+-   A triggered run's `$` is Workflow Automation's run context: `$.Source.type` says what started it (`mcp`, `monitor`, `scheduled`...), with that trigger's details such as `$.Source.monitor`. A scheduled run's `$.Source.initiator` is the run-as user.
+-   Triggers that start a workflow from a mention, such as `@workflow-<handle>` in a monitor notification, find it by `handle`. Monitor, incident, security, case and On-Call triggers need one. It uses letters, digits and `. + - _ # & !`, and must be unique in the org: a handle another workflow already has fails the release.
+-   The build fails when the function's bundled script is larger than 1 MiB, since it is copied into the function's workflow.
+-   Workflow Automation checks each trigger at release, as it does for its own workflows: a trigger it rejects fails that release.
 
 ### Backend functions from packages
 
