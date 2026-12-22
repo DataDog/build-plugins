@@ -80,7 +80,15 @@ export const getRollupPlugin = (
                 // "treeshake.moduleSideEffects: false" may prevent the injection from being included.
                 return { id: source, moduleSideEffects: true };
             }
-            if (options.isEntry && getContentToInject(contentsToInject, InjectPosition.MIDDLE)) {
+            // Vite's dependency scanner (Vite 7+) resolves the build inputs with `scan: true`
+            // and drops any entry that isn't a file on disk, like our proxy.
+            // Under `vite serve`, MIDDLE content is loaded from the HTML instead.
+            const isScan = 'scan' in options && options.scan === true;
+            if (
+                options.isEntry &&
+                !isScan &&
+                getContentToInject(contentsToInject, InjectPosition.MIDDLE)
+            ) {
                 // Skip HTML entries - Vite handles these specially via transformIndexHtml
                 // The proxy mechanism breaks Vite's HTML->module tracking
                 if (source.endsWith('.html')) {

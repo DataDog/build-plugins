@@ -2,6 +2,7 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+import { INJECTED_FILE } from '@dd/core/constants';
 import {
     WorkerTerminatedError,
     acquireSharedWorkerPool,
@@ -69,7 +70,7 @@ describe('Rum Privacy Plugin', () => {
     });
 
     describe('transform', () => {
-        const runTransform = (code: string) => {
+        const runTransform = (code: string, id: string = '/src/file.js') => {
             const plugin = getPrivacyPlugin(
                 { exclude: [], include: [], helperCodeExpression: '$' },
                 getContextMock(),
@@ -77,7 +78,7 @@ describe('Rum Privacy Plugin', () => {
             const transform = plugin.transform as {
                 handler: (this: object, code: string, id: string) => unknown;
             };
-            return transform.handler.call({}, code, '/src/file.js');
+            return transform.handler.call({}, code, id);
         };
 
         test('Should return null when the module has no literals to register', () => {
@@ -92,6 +93,12 @@ describe('Rum Privacy Plugin', () => {
             expect(runTransform('export const label = "Hello";')).toEqual(
                 expect.objectContaining({ code: expect.any(String) }),
             );
+        });
+
+        test('Should never instrument the injected code', () => {
+            const { buildTransformOptions: actual } = jest.requireActual('./transform');
+            mockBuildTransformOptions.mockImplementation(actual);
+            expect(runTransform("export const hello = 'world';", INJECTED_FILE)).toBeNull();
         });
 
         test('Should return null when instrumentation fails', () => {

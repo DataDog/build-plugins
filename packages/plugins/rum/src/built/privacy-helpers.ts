@@ -5,7 +5,9 @@
 /* eslint-env browser */
 /* global globalThis */
 const globalAny: any = globalThis;
-globalAny.$DD_ALLOW = new Set();
+// Keep the allowlist if another copy of these helpers already ran on this page:
+// the queue it drained is empty now, so resetting would lose those strings.
+globalAny.$DD_ALLOW = globalAny.$DD_ALLOW || new Set();
 
 /* __PURE__ */ const $DD_ADD_TO_DICTIONARY = (newValues: string[] | TemplateStringsArray) => {
     const initialSize = globalAny.$DD_ALLOW.size;

@@ -86,6 +86,16 @@ describe('Injection Plugin Helpers', () => {
 
             expect(nockScope.isDone()).toBe(true);
         });
+
+        test('Should replace the previous injections when called again', async () => {
+            const contentsToInject: ReturnType<typeof Array<any>> = [];
+            // Like a watch rebuild, or Vite environments sharing one plugin instance.
+            await prepareInjections(mockLogger, [code], contentsToInject);
+            await prepareInjections(mockLogger, [code], contentsToInject);
+            expect(contentsToInject).toEqual([
+                { type: 'code', position: InjectPosition.BEFORE, value: codeContent },
+            ]);
+        });
     });
 
     describe('resolveWithFallback', () => {

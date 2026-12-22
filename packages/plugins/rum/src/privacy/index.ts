@@ -4,6 +4,7 @@
 
 import { instrument } from '@datadog/js-instrumentation-wasm';
 import type { InstrumentationOptions } from '@datadog/js-instrumentation-wasm';
+import { isInjectionFile } from '@dd/core/helpers/plugins';
 import {
     WorkerStartupError,
     WorkerTerminatedError,
@@ -113,6 +114,11 @@ export const getPrivacyPlugin = (
                 },
             },
             handler(code, id) {
+                // Our injected code can go through `transform` as a module (MIDDLE injections),
+                // never instrument it, whatever `include` says.
+                if (isInjectionFile(id)) {
+                    return null;
+                }
                 const rawMap = getRawInputSourceMap(this.getNativeBuildContext?.());
 
                 if (!workerPool || workerPool.isBroken) {
