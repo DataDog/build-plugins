@@ -10,9 +10,15 @@ const PARENT_RUN_VARIABLES = [
     'INIT_CWD',
     'PROJECT_CWD',
     'YARNSW_DETECTED_ROOT',
+    'YARNSW_EXEC_PATH',
+    'YARNSW_PATH',
     'npm_config_user_agent',
     'npm_execpath',
+    'npm_lifecycle_event',
     'npm_node_execpath',
+    'npm_package_json',
+    'npm_package_name',
+    'npm_package_version',
 ];
 
 // Yarn creates its shim folders as `xfs-*` temporary directories.

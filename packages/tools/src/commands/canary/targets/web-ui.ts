@@ -213,6 +213,30 @@ const getOutputArguments = (phaseId: string, variant: CanaryVariant): string[] =
     return [`--entry-subdir=${subdirectories.entry}`, `--chunk-subdir=${subdirectories.chunk}`];
 };
 
+const createWebUiYarnCommand = ({
+    args,
+    env,
+    label,
+    root,
+}: {
+    args: string[];
+    env?: Record<string, string | undefined>;
+    label: string;
+    root: string;
+}): CommandSpec => {
+    const targetEnvironment = getTargetCommandEnvironment(process.env);
+    return {
+        command: 'yarn',
+        args,
+        cwd: root,
+        env: {
+            ...targetEnvironment,
+            ...env,
+        },
+        label,
+    };
+};
+
 const getBuildCommand = (
     root: string,
     phaseId: WebUiPhaseId,
@@ -220,8 +244,8 @@ const getBuildCommand = (
 ): CommandSpec => {
     const phaseArguments = PHASES[phaseId].args;
     const outputArguments = getOutputArguments(phaseId, variant);
-    return {
-        command: 'yarn',
+    const buildEnvironment = getBuildEnvironment(variant);
+    return createWebUiYarnCommand({
         args: [
             'cli',
             'build-spa',
@@ -230,10 +254,10 @@ const getBuildCommand = (
             '--clean',
             '--no-validate',
         ],
-        cwd: root,
-        env: getBuildEnvironment(variant),
+        env: buildEnvironment,
         label: `${phaseId} ${variant} build`,
-    };
+        root,
+    });
 };
 
 const getValidationCommand = (
@@ -242,12 +266,11 @@ const getValidationCommand = (
     variant: CanaryVariant,
 ): CommandSpec => {
     const outputArguments = getOutputArguments(phaseId, variant);
-    return {
-        command: 'yarn',
+    return createWebUiYarnCommand({
         args: ['cli', 'build-spa', ...outputArguments, '--no-build', '--validate'],
-        cwd: root,
         label: `${phaseId} ${variant} JavaScript validation`,
-    };
+        root,
+    });
 };
 
 export const createWebUiPhase = (id: WebUiPhaseId): CanaryPhase => {
@@ -269,18 +292,15 @@ export const createWebUiPhase = (id: WebUiPhaseId): CanaryPhase => {
 };
 
 const installWebUi = async ({ root, runCommand }: TargetSetupContext): Promise<void> => {
-    const targetEnvironment = getTargetCommandEnvironment(process.env);
-    const installSpec: CommandSpec = {
-        command: 'yarn',
+    const installSpec = createWebUiYarnCommand({
         args: ['install', '--immutable'],
-        cwd: root,
         env: {
-            ...targetEnvironment,
             // Like web-ui's own CI: no build needs Puppeteer's browser download.
             PUPPETEER_SKIP_DOWNLOAD: 'true',
         },
         label: 'install web-ui dependencies',
-    };
+        root,
+    });
     await runCheckedCommand(runCommand, installSpec);
 };
 
@@ -372,21 +392,19 @@ const setupWebUi = async ({
     registerCleanup({
         name: 'web-ui-link',
         run: async () => {
-            const unlinkSpec: CommandSpec = {
-                command: 'yarn',
+            const unlinkSpec = createWebUiYarnCommand({
                 args: ['unlink', '--all'],
-                cwd: root,
                 label: 'unlink build plugins from web-ui',
-            };
+                root,
+            });
             await runCheckedCommand(runCommand, unlinkSpec);
             await restoreSnapshots(webUiSnapshots);
 
-            const installSpec: CommandSpec = {
-                command: 'yarn',
+            const installSpec = createWebUiYarnCommand({
                 args: ['install', '--immutable', '--mode=skip-build'],
-                cwd: root,
                 label: 'restore web-ui dependency state',
-            };
+                root,
+            });
             await runCheckedCommand(runCommand, installSpec);
         },
     });
@@ -394,12 +412,11 @@ const setupWebUi = async ({
     const localPackagePaths = LOCAL_PACKAGE_DIRECTORIES.map((directory) =>
         path.resolve(buildPluginsRoot, directory),
     );
-    const linkSpec: CommandSpec = {
-        command: 'yarn',
+    const linkSpec = createWebUiYarnCommand({
         args: ['link', '-Ap', ...localPackagePaths],
-        cwd: root,
         label: 'link local build plugins into web-ui',
-    };
+        root,
+    });
     await runCheckedCommand(runCommand, linkSpec);
 
     // Yarn 6's link only adds portal resolutions to package.json, without installing.
@@ -408,12 +425,11 @@ const setupWebUi = async ({
     // install's time toward that build's duration. Like the cleanup's install, it
     // skips builds: web-ui turns off dependency scripts, and would only rerun its
     // own postinstall.
-    const linkInstallSpec: CommandSpec = {
-        command: 'yarn',
+    const linkInstallSpec = createWebUiYarnCommand({
         args: ['install', '--no-immutable', '--mode=skip-build'],
-        cwd: root,
         label: 'install linked build plugins into web-ui',
-    };
+        root,
+    });
     await runCheckedCommand(runCommand, linkInstallSpec);
 
     if (!phaseIds.includes(ESBUILD_PHASE_ID)) {

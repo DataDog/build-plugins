@@ -89,7 +89,7 @@ yarn cli canary <target> --root /tmp/canary-target --install --no-cleanup --arti
 
 `canary-checkout` follows the first parents of the target's branch back to the newest commit that is at least 3 days old, so a merged branch counts from its merge commit. Datadog's npm mirror holds new package versions back, and a commit can only pin versions npm had published when it was made, so the mirror serves every version an older commit pins. A temporary pin or `--ref` is checked out as is: pass the branch with `--ref` for its tip.
 
-Each run writes a JSON report (customizable via `--report` or `--artifacts-dir`) and classifies failures as `plugin` (control passed, instrumented failed), `target` (target setup or control failed), or `registry` (npm mirror holdback on newly published packages, exits `75`).
+Each run writes a JSON report (customizable via `--report` or `--artifacts-dir`) and classifies failures as `plugin` (control passed, instrumented failed), `target` (target setup or control failed, or a build command crashed with a fatal signal or pre-build native stack overflow — excluding OOMs such as `SIGKILL` and V8 heap exhaustion, which still compare against control), or `registry` (npm mirror holdback on newly published packages, exits `75`).
 
 An instrumented build fails the canary unless it reports instrumentation, writes symbols that list functions, and logs no Live Debugger warning that the canary doesn't expect, such as one about functions left out of the symbols. Its build time includes generating the symbols. `mastodon` builds with [`exceptionReplay`](./README.md#livedebuggerexceptionreplay) enabled, and `excalidraw` and `chatwoot` keep the default, so the canary also checks which exception hook the instrumented functions call.
 
