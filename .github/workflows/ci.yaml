@@ -43,18 +43,19 @@ jobs:
 
       # Best effort telemetry credentials: fork PRs can't federate a token.
       - name: Get Datadog credentials
-        id: dd-sts
+        id: dd-wif
         continue-on-error: true
-        uses: DataDog/dd-sts-action@639d841c72f15e4e77747bd726ef8105ce971da2 # v1.0.5
+        uses: DataDog/datadog-workload-identity-federation-github-action/intake@c99aa70b13689969f606ae732c7f9eaaeb44cd70 # v1.1.0
         with:
-          policy: build-plugins-ci
+          org_uuid: ${{ secrets.DATADOG_ORG_UUID }}
+          site: datadoghq.com
 
       - name: Configure Datadog Test Optimization
         uses: datadog/test-visibility-github-action@f76512a963e7375dab9ad7f1abc0cacd41806c5c # v2.6.0
         with:
           languages: js
           service: build-plugins
-          api_key: ${{ steps.dd-sts.outputs.api_key }}
+          api_key: ${{ steps.dd-wif.outputs.api_key }}
           site: datadoghq.com
 
       - run: yarn install --immutable --immutable-cache
@@ -166,18 +167,19 @@ jobs:
 
       # Best effort telemetry credentials: fork PRs can't federate a token.
       - name: Get Datadog credentials
-        id: dd-sts
+        id: dd-wif
         continue-on-error: true
-        uses: DataDog/dd-sts-action@639d841c72f15e4e77747bd726ef8105ce971da2 # v1.0.5
+        uses: DataDog/datadog-workload-identity-federation-github-action/intake@c99aa70b13689969f606ae732c7f9eaaeb44cd70 # v1.1.0
         with:
-          policy: build-plugins-ci
+          org_uuid: ${{ secrets.DATADOG_ORG_UUID }}
+          site: datadoghq.com
 
       - name: Configure Datadog Test Optimization
         uses: datadog/test-visibility-github-action@f76512a963e7375dab9ad7f1abc0cacd41806c5c # v2.6.0
         with:
           languages: js
           service: build-plugins
-          api_key: ${{ steps.dd-sts.outputs.api_key }}
+          api_key: ${{ steps.dd-wif.outputs.api_key }}
           site: datadoghq.com
 
       - run: yarn test:e2e --shard=${{ matrix.shard }}/${{ strategy.job-total }}
@@ -400,12 +402,13 @@ jobs:
 
       # Best effort telemetry credentials: fork PRs can't federate a token.
       - name: Get Datadog credentials
-        id: dd-sts
+        id: dd-wif
         if: steps.cache-build.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: DataDog/dd-sts-action@639d841c72f15e4e77747bd726ef8105ce971da2 # v1.0.5
+        uses: DataDog/datadog-workload-identity-federation-github-action/intake@c99aa70b13689969f606ae732c7f9eaaeb44cd70 # v1.1.0
         with:
-          policy: build-plugins-ci
+          org_uuid: ${{ secrets.DATADOG_ORG_UUID }}
+          site: datadoghq.com
 
       - name: Build all plugins
         if: steps.cache-build.outputs.cache-hit != 'true'
@@ -414,7 +417,7 @@ jobs:
           ADD_BUILD_PLUGINS: 1
           BUILD_PLUGINS_REPORTS: 1
           DD_GITHUB_JOB_NAME: Linting # Needs to be the same as the job to have CI Vis link the spans.
-          DATADOG_API_KEY: ${{ steps.dd-sts.outputs.api_key }}
+          DATADOG_API_KEY: ${{ steps.dd-wif.outputs.api_key }}
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.cache-build.outputs.cache-hit != 'true'
