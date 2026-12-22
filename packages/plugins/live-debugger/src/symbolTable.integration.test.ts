@@ -45,6 +45,7 @@ type TableFunction = {
     functionId: string | undefined;
     instrumented: boolean | undefined;
     name: string;
+    qualifiedName: string | undefined;
     sourceFile: string;
     startLine: number | undefined;
     endLine: number | undefined;
@@ -59,22 +60,35 @@ const PROBE_CALL_RX =
     /(?<![\w$.])globalThis\s*(?:(?:\?\.|\.)\s*\$dd\s*(?:\?\.|\.)|\.\s*\$dd\s*&&\s*(?:globalThis\s*\.\s*)?\$dd\s*\.)\s*([A-Za-z][A-Za-z0-9_]{11})(?![\w$])/g;
 // The readable IDs of some of the fixture's functions, with paths relative to the repository root.
 const EXPECTED_FUNCTIONS = [
-    { readableId: 'app/src/math.js;add', sourceFile: 'app/src/math.js', name: 'add' },
-    { readableId: 'app/src/math.js;add/double', sourceFile: 'app/src/math.js', name: 'double' },
+    {
+        readableId: 'app/src/math.js;add',
+        sourceFile: 'app/src/math.js',
+        name: 'add',
+        qualifiedName: 'add',
+    },
+    {
+        readableId: 'app/src/math.js;add/double',
+        sourceFile: 'app/src/math.js',
+        name: 'double',
+        qualifiedName: 'add/double',
+    },
     {
         readableId: 'app/src/main.js;<anonymous>',
         sourceFile: 'app/src/main.js',
         name: '<anonymous>',
+        qualifiedName: '<anonymous>',
     },
     {
         readableId: 'packages/lib/index.js;libGreet',
         sourceFile: 'packages/lib/index.js',
         name: 'libGreet',
+        qualifiedName: 'libGreet',
     },
     {
         readableId: 'packages/peer/index.js;peerHello',
         sourceFile: 'packages/peer/index.js',
         name: 'peerHello',
+        qualifiedName: 'peerHello',
     },
 ];
 
@@ -264,6 +278,7 @@ const flattenScopes = (
             functionId: scope.language_specifics?.function_id,
             instrumented: scope.language_specifics?.instrumented,
             name: scope.name,
+            qualifiedName: scope.language_specifics?.qualified_name,
             sourceFile: scope.source_file,
             startLine: scope.start_line,
             endLine: scope.end_line,
@@ -550,6 +565,12 @@ describe('Live Debugger symbol table', () => {
             expect(functionIds).toHaveLength(instrumented.length);
             expect(uniqueFunctionIds).toEqual(outputFunctionIds[bundlerName]);
             expect(uninstrumented.every((fn) => fn.functionId === undefined)).toBe(true);
+            const unqualified = instrumented.filter((fn) => fn.qualifiedName === undefined);
+            const qualifiedUninstrumented = uninstrumented.filter(
+                (fn) => fn.qualifiedName !== undefined,
+            );
+            expect(unqualified).toEqual([]);
+            expect(qualifiedUninstrumented).toEqual([]);
             expect(getFunction('app/src/math.js', 'sequence')).toMatchObject({
                 instrumented: false,
                 functionId: undefined,
@@ -582,10 +603,10 @@ describe('Live Debugger symbol table', () => {
                     path.isAbsolute(sourceFile),
             );
 
-            for (const { readableId, sourceFile, name } of EXPECTED_FUNCTIONS) {
+            for (const { readableId, sourceFile, name, qualifiedName } of EXPECTED_FUNCTIONS) {
                 const functionId = hashFunctionId(readableId);
                 expect(functions).toContainEqual(
-                    expect.objectContaining({ functionId, sourceFile, name }),
+                    expect.objectContaining({ functionId, sourceFile, name, qualifiedName }),
                 );
             }
             expect(unexpectedSourceFiles).toEqual([]);
@@ -725,8 +746,16 @@ describe('Live Debugger symbol table', () => {
                     instrumented: true,
                     sourceFile: 'app/src/math.js',
                     name: 'add',
+                    qualifiedName: 'add',
                     startLine: 1,
                     endLine: 6,
+                }),
+            );
+            expect(warmFunctions).toContainEqual(
+                expect.objectContaining({
+                    functionId: hashFunctionId('app/src/math.js;add/double'),
+                    name: 'double',
+                    qualifiedName: 'add/double',
                 }),
             );
             expect(warmFunctions).toContainEqual(
@@ -806,6 +835,7 @@ describe('Live Debugger symbol table', () => {
                 expect.objectContaining({
                     functionId: workerFunctionId,
                     instrumented: true,
+                    qualifiedName: 'onMessage',
                     sourceFile: 'app/src/worker.js',
                     name: 'onMessage',
                 }),
@@ -887,6 +917,7 @@ describe('Live Debugger symbol table', () => {
                     expect.objectContaining({
                         sourceFile: 'app/src/math.js',
                         name: 'double',
+                        qualifiedName: 'add/double',
                         startLine: 2,
                         endLine: 4,
                         parentName: 'add',

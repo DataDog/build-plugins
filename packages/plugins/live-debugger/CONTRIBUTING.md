@@ -59,6 +59,8 @@ Outside the plugin, IDs are opaque and mapped back to files and names via the up
 
 After a production build, [`src/symbol-table`](./src/symbol-table) scans emitted JS chunks for `$dd.<id>` and `.$ddt`/`$dc.<id>` pairs, resolves line ranges from final source maps, restores file paths and display names from bundler-cached readable IDs, and uploads them to Datadog's Symbol Database. Errors log warnings and never fail the build.
 
+A function's scope has its display name in `name`, such as `<anonymous>`. Every scope with a `language_specifics.function_id` also has `language_specifics.qualified_name`, even when it's the same as `name`: the qualified name in the readable ID that the function ID is the hash of, such as `load/<anonymous>#1`. In modules cached by plugin versions from before the hashing, the function ID is still that readable ID. The qualified name is empty for a method with an empty string key. Services show it as is in place of the opaque ID, without splitting it, because names can contain `/`, `.`, `#` and `;`. Scopes that share a function ID share their qualified name. Earlier plugin versions don't upload it, so services fall back to `name` when it's missing. [`src/symbol-table/fixtures`](./src/symbol-table/fixtures) has an example upload, with and without qualified names.
+
 To inspect the generated symbols locally without waiting on an upload:
 
 ```bash

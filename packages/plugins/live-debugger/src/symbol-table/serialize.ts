@@ -16,6 +16,12 @@ export type SymDbScope = {
     end_line?: number;
     language_specifics?: {
         function_id?: string;
+        // With every `function_id`, even when it's the same as `name`: the qualified name in the
+        // readable ID that the function ID is the hash of, such as `load/<anonymous>#1`. In modules
+        // cached by versions from before the hashing, the function ID is still that readable ID.
+        // `name` drops the names around the function and its duplicate suffix, which the scope
+        // hierarchy can't reliably restore. Earlier plugin versions don't send it.
+        qualified_name?: string;
         instrumented?: boolean;
         chunk_debug_ids?: string[];
     };
@@ -68,6 +74,7 @@ const toFunctionScope = (
     if (entry.instrumented && entry.functionId !== undefined) {
         scope.language_specifics = {
             function_id: entry.functionId,
+            qualified_name: entry.qualifiedName,
             instrumented: true,
         };
     } else {

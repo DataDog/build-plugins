@@ -47,6 +47,8 @@ export type SymbolTableEntry = {
     functionId: string | undefined;
     instrumented: boolean;
     name: string;
+    // Qualified name from the readable ID, such as `load/<anonymous>#1`. See `parseFunctionId`.
+    qualifiedName: string;
     // Path relative to the repository root.
     sourceFile: string;
     start: SourcePosition | undefined;

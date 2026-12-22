@@ -149,10 +149,47 @@ describe('buildSymbolTable', () => {
             expect.objectContaining({
                 functionId: hashFunctionId('app/src/a.js;Cart.total'),
                 name: 'Cart.total',
+                qualifiedName: 'Cart.total',
                 sourceFile: 'app/src/a.js',
             }),
         ]);
     });
+
+    const qualifiedNameCases = [
+        {
+            description: 'functions that share an ID at different places',
+            chunks: [
+                getChunk(DEBUG_ID_A, [getFunction('app/src/a.js;load/<anonymous>#1', [1, 3])]),
+                getChunk(DEBUG_ID_B, [getFunction('app/src/a.js;load/<anonymous>#1', [5, 7])]),
+            ],
+            expected: [
+                { name: '<anonymous>', qualifiedName: 'load/<anonymous>#1', start: 1 },
+                { name: '<anonymous>', qualifiedName: 'load/<anonymous>#1', start: 5 },
+            ],
+        },
+        {
+            // A cache can return modules that a version of the plugin from before the hashes built.
+            description: 'functions whose ID is still a readable ID',
+            chunks: [
+                getChunk(DEBUG_ID_A, [getLegacyFunction('app/src/a.js;Cart.total/legacy', [1, 3])]),
+            ],
+            expected: [{ name: 'legacy', qualifiedName: 'Cart.total/legacy', start: 1 }],
+        },
+    ];
+
+    test.each(qualifiedNameCases)(
+        'Should give the qualified name of $description.',
+        ({ chunks, expected }) => {
+            const { table } = buildSymbolTable(chunks, READABLE_IDS);
+            const names = table.entries.map(({ name, qualifiedName, start }) => ({
+                name,
+                qualifiedName,
+                start: start?.line,
+            }));
+
+            expect(names).toEqual(expected);
+        },
+    );
 
     test('Should drop copies without a line range when another copy has one.', () => {
         const chunks = [
@@ -619,6 +656,7 @@ describe('serializeSymbolTable', () => {
                             source_file: 'app/src/a.js',
                             language_specifics: {
                                 function_id: hashFunctionId('app/src/a.js;unmapped'),
+                                qualified_name: 'unmapped',
                                 instrumented: true,
                             },
                         },
@@ -638,6 +676,7 @@ describe('serializeSymbolTable', () => {
                             end_line: 8,
                             language_specifics: {
                                 function_id: hashFunctionId('app/src/b.js;outer'),
+                                qualified_name: 'outer',
                                 instrumented: true,
                             },
                             scopes: [
@@ -651,6 +690,7 @@ describe('serializeSymbolTable', () => {
                                         function_id: hashFunctionId(
                                             'app/src/b.js;outer/<anonymous>#1',
                                         ),
+                                        qualified_name: 'outer/<anonymous>#1',
                                         instrumented: true,
                                     },
                                 },
@@ -664,6 +704,7 @@ describe('serializeSymbolTable', () => {
                             end_line: 12,
                             language_specifics: {
                                 function_id: hashFunctionId('app/src/b.js;Cart.size:get'),
+                                qualified_name: 'Cart.size:get',
                                 instrumented: true,
                             },
                         },
@@ -700,6 +741,7 @@ describe('serializeSymbolTable', () => {
                             end_line: 5,
                             language_specifics: {
                                 function_id: hashFunctionId('app/src/a.js;add'),
+                                qualified_name: 'add',
                                 instrumented: true,
                             },
                             scopes: [
