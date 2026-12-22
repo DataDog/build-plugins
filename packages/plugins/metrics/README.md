@@ -44,6 +44,7 @@ metrics?: {
 
 > [!NOTE]
 > You can override the domain used in the request with the `DATADOG_SITE` environment variable or the `auth.site` options (eg. `datadoghq.eu`).
+> Metric submissions are automatically skipped in [test environments](/#test-environments) unless overridden with `BUILD_PLUGINS_ENV`.
 
 ### `enable`
 

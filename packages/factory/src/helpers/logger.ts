@@ -78,7 +78,7 @@ export const getLogFn = (
             stores.warnings.push(content);
         }
 
-        if (forward) {
+        if (forward && data.env === 'production') {
             const forwardLog = async () => {
                 try {
                     const sendLog = getSendLog(data);

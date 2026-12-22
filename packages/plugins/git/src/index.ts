@@ -47,7 +47,7 @@ export const getGitPlugins: GetInternalPlugins = (arg: GetPluginsArg) => {
             name: PLUGIN_NAME,
             enforce: 'pre',
             buildRoot(buildRoot) {
-                if (!shouldGetGitInfo(options)) {
+                if (context.env === 'test' || !shouldGetGitInfo(options)) {
                     return;
                 }
 

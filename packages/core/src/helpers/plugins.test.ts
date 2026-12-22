@@ -137,6 +137,11 @@ describe('plugins', () => {
                 result: false,
             },
             {
+                description: 'false with Live Debugger symbol upload disabled',
+                input: { ...liveDebuggerOptions, liveDebugger: { uploadSymbols: false } },
+                result: false,
+            },
+            {
                 description: 'false if disabled globaly with Live Debugger',
                 input: { ...liveDebuggerOptions, enableGit: false },
                 result: false,

@@ -183,6 +183,55 @@ describe('Metrics Universal Plugin', () => {
             );
             expect(arg.stores.metrics.size).toBe(0);
         });
+
+        test.each<{ description: string; env: 'test' | 'production'; expectedPosts: number }>([
+            {
+                description: 'not send metrics to Datadog in test environments',
+                env: 'test',
+                expectedPosts: 0,
+            },
+            {
+                description: 'send metrics to Datadog in production',
+                env: 'production',
+                expectedPosts: 2,
+            },
+        ])('Should $description', async ({ env, expectedPosts }) => {
+            const postMock = jest.fn(() => ({}));
+            const siteRegex = new RegExp(`${DEFAULT_SITE.replace('.', '\\.')}`);
+            const pathRegex = new RegExp(`${METRICS_API_PATH.replace('/', '\\/')}`);
+            nock.cleanAll();
+            nock(siteRegex).persist().post(pathRegex).reply(200, postMock);
+
+            try {
+                const arg = getGetPluginsArg({ metrics: { filters: [] } }, { env });
+                arg.stores.metrics.add({
+                    metric: 'sourcemaps.upload.retry',
+                    type: 'count',
+                    points: [[123, 1]],
+                    tags: [],
+                });
+                const plugins = getPlugins(arg);
+                const universalPlugin = plugins.find(
+                    (plugin) => plugin.name === 'datadog-universal-metrics-plugin',
+                );
+                const report = getMockBuildReport();
+
+                expect(universalPlugin).toBeDefined();
+                if (typeof universalPlugin?.buildReport === 'function') {
+                    await universalPlugin.buildReport(report);
+                }
+                if (typeof universalPlugin?.flush === 'function') {
+                    await universalPlugin.flush();
+                }
+
+                expect(arg.context.asyncHook).toHaveBeenCalledWith('metrics', expect.any(Set));
+                expect(postMock).toHaveBeenCalledTimes(expectedPosts);
+            } finally {
+                // Re-enable the suite-level nock interceptor for subsequent describe blocks.
+                nock.cleanAll();
+                nock(siteRegex).persist().post(pathRegex).reply(200, {});
+            }
+        });
     });
 
     describe('With enableTracing', () => {

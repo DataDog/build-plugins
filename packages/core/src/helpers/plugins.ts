@@ -185,11 +185,13 @@ export const unserializeBuildReport = (report: SerializedBuildReport): BuildRepo
 export const shouldGetGitInfo = (options: Options): boolean => {
     // Source map uploads need git.
     const gitEnabledFromSourcemaps = !!options.errorTracking?.sourcemaps;
-    // Live Debugger symbol table uploads need git, and only happen with an API key, a service and a version.
+    // Live Debugger symbol table uploads need git, and only happen with uploadSymbols enabled,
+    // an API key, a service and a version.
     const liveDebuggerConfig = options.liveDebugger;
     const isLiveDebuggerEnabled = !!liveDebuggerConfig && !!(liveDebuggerConfig.enable ?? true);
     const gitEnabledFromLiveDebugger =
         isLiveDebuggerEnabled &&
+        (liveDebuggerConfig.uploadSymbols ?? true) &&
         !!options.auth?.apiKey &&
         !!options.metadata?.service &&
         !!options.metadata?.version;

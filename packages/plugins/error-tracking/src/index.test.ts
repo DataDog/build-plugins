@@ -10,6 +10,7 @@ import {
 import { uploadSourcemaps } from '@dd/error-tracking-plugin/sourcemaps/index';
 import { getPlugins } from '@dd/error-tracking-plugin';
 import {
+    enableUploadsInTest,
     getGetPluginsArg,
     getMockBuildReport,
     getSourcemapsConfiguration,
@@ -33,8 +34,23 @@ describe('Error Tracking Plugin', () => {
         });
     });
 
+    test('Should skip sourcemap upload in test environments by default.', async () => {
+        await runBundlers(
+            {
+                enableGit: false,
+                errorTracking: {
+                    sourcemaps: getSourcemapsConfiguration(),
+                },
+            },
+            {},
+            [BUNDLERS[0].name],
+        );
+        expect(uploadSourcemapsMock).not.toHaveBeenCalled();
+    });
+
     test('Should process the sourcemaps if enabled.', async () => {
         await runBundlers({
+            customPlugins: enableUploadsInTest,
             enableGit: false,
             errorTracking: {
                 sourcemaps: getSourcemapsConfiguration(),
@@ -46,6 +62,7 @@ describe('Error Tracking Plugin', () => {
     test('Should process source maps when RUM debug ID uploads are enabled.', async () => {
         await runBundlers({
             auth: { apiKey: '123' },
+            customPlugins: enableUploadsInTest,
             enableGit: false,
             errorTracking: { sourcemaps: { debugId: true } },
             rum: { sourceCodeContext: { debugId: true } },
@@ -58,6 +75,7 @@ describe('Error Tracking Plugin', () => {
 
     test('Should not send sourcemap upload metrics unless metrics are enabled.', async () => {
         await runBundlers({
+            customPlugins: enableUploadsInTest,
             enableGit: false,
             errorTracking: {
                 sourcemaps: getSourcemapsConfiguration(),
@@ -71,6 +89,7 @@ describe('Error Tracking Plugin', () => {
 
     test('Should send sourcemap upload metrics when metrics are enabled.', async () => {
         await runBundlers({
+            customPlugins: enableUploadsInTest,
             enableGit: false,
             errorTracking: {
                 sourcemaps: getSourcemapsConfiguration(),
@@ -85,6 +104,7 @@ describe('Error Tracking Plugin', () => {
 
     test('Should not process the sourcemaps with no options.', async () => {
         await runBundlers({
+            customPlugins: enableUploadsInTest,
             enableGit: false,
             errorTracking: {},
         });
@@ -102,7 +122,7 @@ describe('Error Tracking Plugin', () => {
                 enableGit: false,
                 errorTracking: { sourcemaps: getSourcemapsConfiguration() },
             },
-            { artifactsPending: true, artifactsReady },
+            { artifactsPending: true, artifactsReady, env: 'development' },
         );
         const plugin = getPlugins(arg)[0];
 
@@ -131,6 +151,7 @@ describe('Error Tracking Plugin', () => {
 
         const { errors } = await runBundlers(
             {
+                customPlugins: enableUploadsInTest,
                 enableGit: false,
                 errorTracking: { sourcemaps: getSourcemapsConfiguration() },
                 rum: { sourceCodeContext: { debugId: true } },
@@ -166,6 +187,7 @@ describe('Error Tracking Plugin', () => {
         };
         const { errors } = await runBundlers(
             {
+                customPlugins: enableUploadsInTest,
                 enableGit: false,
                 errorTracking: { sourcemaps: getSourcemapsConfiguration() },
                 rum: { sourceCodeContext: { debugId: true } },

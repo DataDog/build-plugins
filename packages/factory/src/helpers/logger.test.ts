@@ -76,9 +76,12 @@ const mockGetAsyncQueuePlugins = jest.mocked(getAsyncQueuePlugins);
 
 describe('logger', () => {
     describe('getLoggerFactory', () => {
-        const setupLogger = (name: string): [Logger, GlobalStores, GlobalData] => {
+        const setupLogger = (
+            name: string,
+            dataOverrides: Partial<GlobalData> = {},
+        ): [Logger, GlobalStores, GlobalData] => {
             const mockStores = getMockStores();
-            const mockData = getMockData();
+            const mockData = getMockData(dataOverrides);
             const loggerFactory = getLoggerFactory(mockData, mockStores, 'debug');
             const logger = loggerFactory(name);
 
@@ -359,8 +362,8 @@ describe('logger', () => {
         });
 
         describe('Forward option', () => {
-            test('Should add promises to queue when forward option is used', () => {
-                const [logger, stores] = setupLogger('testLogger');
+            test('Should add promises to queue when forward option is used in production', () => {
+                const [logger, stores] = setupLogger('testLogger', { env: 'production' });
                 const mockSendLogFn = jest.fn().mockResolvedValue(undefined);
                 mockGetSendLog.mockReturnValue(mockSendLogFn);
 
@@ -380,8 +383,23 @@ describe('logger', () => {
                 });
             });
 
+            test.each(['test', 'development'] as const)(
+                'Should not forward logs when env is %s',
+                (env) => {
+                    const [logger, stores] = setupLogger('testLogger', { env });
+                    const mockSendLogFn = jest.fn().mockResolvedValue(undefined);
+                    mockGetSendLog.mockReturnValue(mockSendLogFn);
+
+                    logger.info('Test non-production forwarded log', { forward: true });
+                    logger.error('Test non-production forwarded error', { forward: true });
+
+                    expect(mockSendLogFn).not.toHaveBeenCalled();
+                    expect(stores.queue).toHaveLength(0);
+                },
+            );
+
             test('Should not add to queue when forward option is not used', () => {
-                const [logger, stores] = setupLogger('testLogger');
+                const [logger, stores] = setupLogger('testLogger', { env: 'production' });
 
                 // Log without forward option
                 logger.info('Test log');
@@ -392,7 +410,7 @@ describe('logger', () => {
             });
 
             test('Should not crash when forwarding fails', async () => {
-                const [logger, stores] = setupLogger('testLogger');
+                const [logger, stores] = setupLogger('testLogger', { env: 'production' });
                 const mockSendLogFn = jest.fn().mockRejectedValue(new Error('Network error'));
                 mockGetSendLog.mockReturnValue(mockSendLogFn);
 
@@ -426,7 +444,7 @@ describe('logger', () => {
 
                 beforeAll(async () => {
                     // Mocks.
-                    [logger, stores] = setupLogger('testLogger');
+                    [logger, stores] = setupLogger('testLogger', { env: 'production' });
 
                     // Use an async function, manually resolved from outside.
                     const mockSendLogFn = jest.fn().mockImplementation(() => {

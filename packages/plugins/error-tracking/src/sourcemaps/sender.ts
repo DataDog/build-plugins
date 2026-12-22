@@ -347,6 +347,12 @@ export const sendSourcemaps = async (
         return;
     }
 
+    if (options.dryRun === true) {
+        const suffix = payloads.length === 1 ? '' : 's';
+        log.info(`Dry run: skipping upload of ${payloads.length} sourcemap${suffix}.`);
+        return;
+    }
+
     const uploadTimer = log.time('Upload sourcemaps');
     const { errors: uploadErrors, warnings: uploadWarnings } = await upload(
         payloads,

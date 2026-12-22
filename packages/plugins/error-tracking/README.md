@@ -79,6 +79,7 @@ Existing `errorTracking.sourcemaps` configurations remain supported. Configure `
 > [!NOTE]
 > You can override the domain used in the request with the `DATADOG_SITE` environment variable or the `auth.site` options (eg. `datadoghq.eu`).
 > You can override the full intake URL by setting the `DATADOG_SOURCEMAP_INTAKE_URL` environment variable (eg. `https://sourcemap-intake.datadoghq.com/v1/input`).
+> Source map uploads are automatically skipped in [test environments](/#test-environments) unless overridden with `BUILD_PLUGINS_ENV`.
 
 ### errorTracking.sourcemaps.bailOnError
 

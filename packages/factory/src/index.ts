@@ -14,7 +14,6 @@
 
 import type {
     BundlerName,
-    Env,
     FactoryMeta,
     GetCustomPlugins,
     GetInternalPlugins,
@@ -33,8 +32,8 @@ import { validateOptions } from './validate';
 import { getContext } from './helpers/context';
 import { getUnsupportedViteWarning } from './helpers/vite-version';
 import { wrapGetPlugins } from './helpers/wrapPlugins';
-import { ALL_ENVS, HOST_NAME } from '@dd/core/constants';
-import { notifyOnEnvOverrides } from '@dd/core/helpers/env';
+import { HOST_NAME } from '@dd/core/constants';
+import { notifyOnEnvOverrides, resolveEnv } from '@dd/core/helpers/env';
 import { resolveEnable } from '@dd/core/helpers/options';
 // #imports-injection-marker
 import * as apps from '@dd/apps-plugin';
@@ -96,10 +95,7 @@ export const buildPluginFactory = ({
             unpluginMetaContext.esbuildHostName = HOST_NAME;
         }
 
-        // Use "production" if there is no env passed.
-        const passedEnv: Env = (process.env.BUILD_PLUGINS_ENV as Env) || 'production';
-        // Fallback to "development" if the passed env is wrong.
-        const env = ALL_ENVS.includes(passedEnv) ? passedEnv : 'development';
+        const env = resolveEnv();
         // We need to account for how each bundler exposes its version.
         //   - (webpack|esbuild|vite).version
         //   - rollup.VERSION

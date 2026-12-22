@@ -36,6 +36,7 @@ export type LiveDebuggerOptions = {
     exportedOnly?: ExportedOnlyOption;
     decorators?: DecoratorSyntax;
     exceptionReplay?: boolean;
+    uploadSymbols?: boolean;
 };
 
 export type LiveDebuggerOptionsWithDefaults = {
@@ -59,4 +60,5 @@ export type LiveDebuggerOptionsWithDefaults = {
     exportedOnlyDepth: number | undefined;
     decorators: DecoratorSyntax;
     exceptionReplay: boolean;
+    uploadSymbols: boolean;
 };

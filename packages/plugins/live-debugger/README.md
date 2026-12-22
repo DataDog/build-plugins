@@ -32,6 +32,7 @@ Automatically instrument JavaScript functions at build time to enable Live Debug
     -   [liveDebugger.exportedOnly](#livedebuggerexportedonly)
     -   [liveDebugger.decorators](#livedebuggerdecorators)
     -   [liveDebugger.exceptionReplay](#livedebuggerexceptionreplay)
+    -   [liveDebugger.uploadSymbols](#livedebuggeruploadsymbols)
 -   [Symbol upload](#symbol-upload)
 -   [Skipped function types](#skipped-function-types)
 -   [Bundle size impact](#bundle-size-impact)
@@ -101,6 +102,7 @@ liveDebugger?: {
     exportedOnly?: boolean | { depth?: number };
     decorators?: 'legacy' | 'modern';
     exceptionReplay?: boolean;
+    uploadSymbols?: boolean;
 }
 ```
 
@@ -399,6 +401,14 @@ liveDebugger: {
 }
 ```
 
+### liveDebugger.uploadSymbols
+
+> default: `true`
+
+Controls whether the plugin [uploads symbols](#symbol-upload) to Datadog after one-off builds. Set to `false` to keep Live Debugger instrumentation and runtime build metadata active without collecting or uploading the symbol table.
+
+Symbol upload is also skipped automatically in [test environments](/#test-environments) (`JEST_WORKER_ID`, `VITEST`, `NODE_TEST_CONTEXT`, `NODE_ENV=test`, or `BUILD_PLUGINS_ENV=test`). Set `BUILD_PLUGINS_ENV=production` to override this safeguard (or `BUILD_PLUGINS_ENV=development` to enable uploads without Datadog internal telemetry).
+
 ## Symbol upload
 
 To let you add logpoints to your browser application, Live Debugger needs to know which functions each build contains and which ones are instrumented. After each production build, the plugin uploads nonsensitive symbols and metadata to Datadog: the names of the functions in your repository's modules, the files they're in, their line numbers, and whether each function is instrumented.
@@ -412,7 +422,7 @@ The upload needs:
 
 With Rspack's persistent cache, use Rspack 1.4 or later. Earlier versions don't keep the function names with the modules they cache, so the symbols leave out the functions of cached modules.
 
-When something is missing, the plugin logs a warning and skips the upload. Development servers and watch mode don't upload symbols. With esbuild, they upload the first build only, because esbuild doesn't tell plugins whether it's watching. The upload never fails your build, and doesn't add anything to your build output.
+When something is missing, the plugin logs a warning and skips the upload. Development servers, watch mode, test environments (`JEST_WORKER_ID`, `VITEST`, `NODE_TEST_CONTEXT`, `NODE_ENV=test`, or `BUILD_PLUGINS_ENV=test`), and builds with [`uploadSymbols: false`](#livedebuggeruploadsymbols) don't upload symbols. With esbuild, they upload the first build only, because esbuild doesn't tell plugins whether it's watching. The upload never fails your build, and doesn't add anything to your build output.
 
 ## Skipped function types
 

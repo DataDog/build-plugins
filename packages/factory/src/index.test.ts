@@ -2,7 +2,7 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
-import type { PluginOptions, Options } from '@dd/core/types';
+import type { Env, Options, PluginOptions } from '@dd/core/types';
 import { PLUGIN_NAME as ERROR_TRACKING_PLUGIN_NAME } from '@dd/error-tracking-plugin';
 import { getUnsupportedViteWarning } from '@dd/factory/helpers/vite-version';
 import { buildPluginFactory } from '@dd/factory';
@@ -151,6 +151,37 @@ describe('Factory', () => {
             });
             factory.raw({ logLevel: 'none' }, { framework: 'vite' });
             expect(warn).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('Environment resolution', () => {
+        const getResolvedEnv = () => {
+            let resolvedEnv: Env | undefined;
+            invokeFactory({
+                logLevel: 'none',
+                customPlugins: ({ context }) => {
+                    resolvedEnv = context.env;
+                    return [];
+                },
+            });
+            return resolvedEnv;
+        };
+
+        test('Should resolve context.env via resolveEnv() and honor BUILD_PLUGINS_ENV', () => {
+            const savedBuildPluginsEnv = process.env.BUILD_PLUGINS_ENV;
+            try {
+                delete process.env.BUILD_PLUGINS_ENV;
+                expect(getResolvedEnv()).toBe('test');
+
+                process.env.BUILD_PLUGINS_ENV = 'production';
+                expect(getResolvedEnv()).toBe('production');
+            } finally {
+                if (savedBuildPluginsEnv === undefined) {
+                    delete process.env.BUILD_PLUGINS_ENV;
+                } else {
+                    process.env.BUILD_PLUGINS_ENV = savedBuildPluginsEnv;
+                }
+            }
         });
     });
 });
