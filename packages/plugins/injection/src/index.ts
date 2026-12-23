@@ -17,6 +17,7 @@ import { getEsbuildPlugin } from './esbuild';
 import { prepareInjections, getContentToInject, hasBeforeAfterInjection } from './helpers';
 import { getRollupPlugin } from './rollup';
 import type { ContentsToInject } from './types';
+import { getViteServePlugin } from './vite-serve';
 import { getXpackPlugin } from './xpack';
 
 export { PLUGIN_NAME } from './constants';
@@ -101,6 +102,10 @@ export const getInjectionPlugins: GetInternalPlugins = (arg: GetPluginsArg) => {
                 context.markArtifactsPending();
             }
         };
+    }
+
+    if (context.bundler.name === 'vite') {
+        return [plugin, getViteServePlugin(contentsToInject)];
     }
 
     return [plugin];

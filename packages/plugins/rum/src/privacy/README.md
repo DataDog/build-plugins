@@ -130,3 +130,7 @@ When the [Live Debugger plugin](/packages/plugins/live-debugger) is enabled, eve
 ### Circular Imports
 
 The string literals of a module are moved into a dictionary declared at the top of that module. A function that reads one of its own string literals therefore only works once its module has been evaluated. With circular imports, a function declaration can be called before that point. Reading the dictionary then throws a `ReferenceError` (a `TypeError` in esbuild builds), even though the original code works.
+
+### Vite Dev Server
+
+Under `vite build` and every other bundler, the helpers that fill `$DD_ALLOW` are prepended to each entry chunk. `vite serve` renders no chunks, so the helpers are loaded by a `<script type="module">` tag that Vite adds to the HTML it serves through `transformIndexHtml`. A page whose HTML doesn't go through `transformIndexHtml` doesn't load the helpers in development: for example a backend that renders its own HTML and points at the Vite dev server, or `server.middlewareMode` without a call to `server.transformIndexHtml()`. Its strings stay queued in `$DD_A_Q`, so the allowlist is empty and Session Replay masks them.
