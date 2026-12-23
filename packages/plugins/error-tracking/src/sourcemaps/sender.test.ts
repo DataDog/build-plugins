@@ -2,6 +2,7 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+import type { CheckExistsFailure, CheckExistsResult } from '@datadog/sourcemaps-shared';
 import { outputFileSync, rmSync } from '@dd/core/helpers/fs';
 import { doRequest } from '@dd/core/helpers/request';
 import {
@@ -29,7 +30,6 @@ import {
 import os from 'os';
 import path from 'path';
 
-import type { CheckExistsFailure, CheckExistsResult } from './check-exists';
 import { getExistingDebugIds } from './check-exists';
 import * as payloadModule from './payload';
 

@@ -2,12 +2,24 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
-// The check_exists endpoint accepts at most 1000 debug IDs per request.
-const MAX_DEBUG_IDS_PER_REQUEST = 1000;
-
-export function* getCheckExistsBatches(debugIds: readonly string[]): Generator<string[]> {
-    const uniqueDebugIds = [...new Set(debugIds)];
-    for (let index = 0; index < uniqueDebugIds.length; index += MAX_DEBUG_IDS_PER_REQUEST) {
-        yield uniqueDebugIds.slice(index, index + MAX_DEBUG_IDS_PER_REQUEST);
-    }
-}
+// Named re-exports, rather than `export *`, so ESM consumers can import them by name from
+// the CommonJS build.
+export { MAX_DEBUG_IDS_PER_REQUEST, getCheckExistsBatches } from './batches';
+export {
+    CHECK_EXISTS_API_PATH,
+    CHECK_EXISTS_CONCURRENCY,
+    CHECK_EXISTS_CONTENT_TYPE,
+    CHECK_EXISTS_RETRY_POLICY,
+    CHECK_EXISTS_TOTAL_TIMEOUT_MS,
+    formatCheckExistsErrors,
+    getCheckExistsRequestBody,
+    partitionByCheckResult,
+    runCheckExists,
+} from './check-exists';
+export type {
+    CheckExistsBatchRequest,
+    CheckExistsFailure,
+    CheckExistsRequestBody,
+    CheckExistsResult,
+    CheckExistsSendBatch,
+} from './check-exists';
