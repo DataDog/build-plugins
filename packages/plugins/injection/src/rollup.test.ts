@@ -178,13 +178,16 @@ describe('Injection Plugin | Rollup', () => {
                 { name: 'injection', enforce: 'pre', ...getRollupPlugin(mockLogger, contents) },
             ],
         });
-        // Vite 6 passes `scan` to the plugins too, but doesn't type it.
-        const options = { isEntry: true, scan };
-        const { pluginContainer } = server.environments.client;
-        const resolved = await pluginContainer.resolveId('./constants.ts', undefined, options);
-        await server.close();
+        try {
+            // Vite 6 passes `scan` to the plugins too, but doesn't type it.
+            const options = { isEntry: true, scan };
+            const { pluginContainer } = server.environments.client;
+            const resolved = await pluginContainer.resolveId('./constants.ts', undefined, options);
 
-        const entry = normalizePath(path.join(__dirname, 'constants.ts'));
-        expect(resolved?.id).toBe(`${entry}${suffix}`);
+            const entry = normalizePath(path.join(__dirname, 'constants.ts'));
+            expect(resolved?.id).toBe(`${entry}${suffix}`);
+        } finally {
+            await server.close();
+        }
     });
 });
