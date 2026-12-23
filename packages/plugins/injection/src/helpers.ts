@@ -81,8 +81,9 @@ export const getContentToInject = (
     });
 
     // Resolve function-valued content against the current chunk, drop empties.
+    // Without a chunk (MIDDLE, or a dev server), there is nothing to give to these functions.
     const values = filtered
-        .map((content) => (isFunction(content.value) ? content.value(chunk!) : content.value))
+        .map(({ value }) => (isFunction(value) ? chunk && value(chunk) : value))
         .filter(Boolean);
 
     if (values.length === 0) {
@@ -95,15 +96,6 @@ export const getContentToInject = (
         .map((value) => `(() => {${value}\n})();`)
         .join('\n\n');
     return `${BEFORE_INJECTION}\n${stringToInject}\n${AFTER_INJECTION}`;
-};
-
-// A dev server has no chunks, so only the static contents can be served, not the per-chunk functions.
-export const getContentToServe = (
-    contentsToInject: ContentToInject[],
-    position: InjectPosition.BEFORE | InjectPosition.AFTER,
-) => {
-    const staticContents = contentsToInject.filter(({ value }) => !isFunction(value));
-    return getContentToInject(staticContents, position);
 };
 
 export const resolveWithFallback = async (

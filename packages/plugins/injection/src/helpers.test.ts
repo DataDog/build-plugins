@@ -135,6 +135,16 @@ describe('Injection Plugin Helpers', () => {
             const injected = getContentToInject(contents, InjectPosition.BEFORE);
             expect(vm.runInNewContext(`${injected}\ninjected;`)).toBe(true);
         });
+
+        test('Should skip the per-chunk functions without a chunk', () => {
+            const contents: ContentsToInject = [
+                { position: InjectPosition.MIDDLE, value: (chunk) => chunk.fileName },
+                { position: InjectPosition.MIDDLE, value: codeContent },
+            ];
+            const injected = getContentToInject(contents, InjectPosition.MIDDLE);
+            expect(injected.split('(() => {')).toHaveLength(2);
+            expect(injected).toContain(codeContent);
+        });
     });
 
     describe('resolveWithFallback', () => {

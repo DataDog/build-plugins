@@ -5,7 +5,7 @@
 import { datadogVitePlugin } from '@datadog/vite-plugin';
 import { outputFile, rm } from '@dd/core/helpers/fs';
 import { getUniqueId } from '@dd/core/helpers/strings';
-import type { RumOptions } from '@dd/rum-plugin/types';
+import type { Options } from '@dd/core/types';
 import { getTempWorkingDir } from '@dd/tests/_jest/helpers/env';
 import { defaultPluginOptions } from '@dd/tests/_jest/helpers/mocks';
 import path from 'path';
@@ -48,14 +48,16 @@ describe('RUM Privacy Plugin | vite serve', () => {
     let root: string;
     let server: ViteDevServer | undefined;
 
-    const startServer = async (rum: RumOptions = { privacy: {} }) => {
+    const startServer = async (options: Partial<Options> = {}) => {
         server = await createServer({
             configFile: false,
             root,
             logLevel: 'silent',
             server: { middlewareMode: true, hmr: false },
             optimizeDeps: { noDiscovery: true },
-            plugins: [datadogVitePlugin({ ...defaultPluginOptions, rum })],
+            plugins: [
+                datadogVitePlugin({ ...defaultPluginOptions, rum: { privacy: {} }, ...options }),
+            ],
         });
         return server;
     };
@@ -127,10 +129,27 @@ describe('RUM Privacy Plugin | vite serve', () => {
     });
 
     test('Should never instrument the helpers', async () => {
-        const devServer = await startServer({ privacy: { include: [/.*/] } });
+        const devServer = await startServer({ rum: { privacy: { include: [/.*/] } } });
         const helpers = await getServedCode(devServer, HELPER_URL);
         expect(countHelpers(helpers)).toBe(1);
         // Instrumented helpers would add their own strings, like "$DD_A_Q".
         expect(runInPage([helpers])).toEqual([]);
+    });
+
+    test('Should not add Live Debugger probes to the helpers', async () => {
+        const devServer = await startServer({
+            liveDebugger: { enable: true, fileExtensions: 'all' },
+        });
+        const helpers = await getServedCode(devServer, HELPER_URL);
+        expect(countHelpers(helpers)).toBe(1);
+        expect(helpers).not.toContain('$dd_p');
+    });
+
+    test('Should load the helpers before the scripts of the apps plugin', async () => {
+        const devServer = await startServer({ apps: {} });
+        const html = await devServer.transformIndexHtml('/index.html', INDEX_HTML);
+        const [firstScript, ...otherScripts] = html.match(/<script[^>]*>/g) ?? [];
+        expect(firstScript).toContain(HELPER_URL);
+        expect(otherScripts.some((tag) => tag.includes('datadog-apps'))).toBe(true);
     });
 });
