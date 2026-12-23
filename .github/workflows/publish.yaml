@@ -105,11 +105,12 @@ jobs:
 
       # Best effort telemetry credentials, never block a release on them.
       - name: Get Datadog credentials
-        id: dd-sts
+        id: dd-wif
         continue-on-error: true
-        uses: DataDog/dd-sts-action@639d841c72f15e4e77747bd726ef8105ce971da2 # v1.0.5
+        uses: DataDog/datadog-workload-identity-federation-github-action/intake@c99aa70b13689969f606ae732c7f9eaaeb44cd70 # v1.1.0
         with:
-          policy: build-plugins-publish
+          org_uuid: ${{ secrets.DATADOG_ORG_UUID }}
+          site: datadoghq.com
 
       - name: Publish to NPM
         run: |
@@ -124,7 +125,7 @@ jobs:
         env:
           ADD_BUILD_PLUGINS: 1
           DD_GITHUB_JOB_NAME: Publish to NPM # Needs to be the same as the job to have CI Vis link the spans.
-          DATADOG_API_KEY: ${{ steps.dd-sts.outputs.api_key }}
+          DATADOG_API_KEY: ${{ steps.dd-wif.outputs.api_key }}
       - name: Log version published
         run: |
           VERSION="$(yarn workspace @datadog/webpack-plugin info @datadog/webpack-plugin --json | jq -r '.children.Version')"
@@ -147,4 +148,4 @@ jobs:
           URL="https://http-intake.logs.datadoghq.com/api/v2/logs"
           curl -X POST "${HEADERS[@]}" -d "$DATA" "$URL"
         env:
-          DATADOG_API_KEY: ${{ steps.dd-sts.outputs.api_key }}
+          DATADOG_API_KEY: ${{ steps.dd-wif.outputs.api_key }}
