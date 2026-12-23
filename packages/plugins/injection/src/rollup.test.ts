@@ -9,8 +9,10 @@ import type { ContentsToInject } from '@dd/internal-injection-plugin/types';
 import { mockLogger } from '@dd/tests/_jest/helpers/mocks';
 import { originalPositionFor, TraceMap } from '@jridgewell/trace-mapping';
 import MagicString from 'magic-string';
+import path from 'path';
 import type { OutputChunk, Plugin } from 'rollup';
 import { rollup } from 'rollup';
+import { createServer, normalizePath } from 'vite';
 
 const OUTPUT_BANNER = '/* Output banner. */';
 const CONTENTS: ContentsToInject = [
@@ -158,5 +160,34 @@ describe('Injection Plugin | Rollup', () => {
         expect(result.entry.code).toBe(getInjectedCode(baseline.entry.code));
         expect(result.entry.map).toBeNull();
         expect(nativeMagicStrings).toEqual([]);
+    });
+
+    test.each([
+        { description: 'proxy an entry', scan: false, suffix: '?inject-proxy' },
+        // Vite 7+ drops the scanned entries that aren't files on disk, like our proxy.
+        { description: "not proxy an entry during Vite's scan", scan: true, suffix: '' },
+    ])('Should $description', async ({ scan, suffix }) => {
+        const contents = [{ position: InjectPosition.MIDDLE, value: 'console.log("middle");' }];
+        const server = await createServer({
+            configFile: false,
+            logLevel: 'silent',
+            root: __dirname,
+            server: { middlewareMode: true, hmr: false },
+            optimizeDeps: { noDiscovery: true },
+            plugins: [
+                { name: 'injection', enforce: 'pre', ...getRollupPlugin(mockLogger, contents) },
+            ],
+        });
+        try {
+            // Vite 6 passes `scan` to the plugins too, but doesn't type it.
+            const options = { isEntry: true, scan };
+            const { pluginContainer } = server.environments.client;
+            const resolved = await pluginContainer.resolveId('./constants.ts', undefined, options);
+
+            const entry = normalizePath(path.join(__dirname, 'constants.ts'));
+            expect(resolved?.id).toBe(`${entry}${suffix}`);
+        } finally {
+            await server.close();
+        }
     });
 });

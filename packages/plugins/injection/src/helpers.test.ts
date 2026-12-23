@@ -4,14 +4,17 @@
 
 import { InjectPosition, type ToInjectItem } from '@dd/core/types';
 import {
+    getContentToInject,
     prepareInjections,
     processDistantFile,
     processLocalFile,
     resolveWithFallback,
 } from '@dd/internal-injection-plugin/helpers';
+import type { ContentsToInject } from '@dd/internal-injection-plugin/types';
 import { addFixtureFiles, mockLogger } from '@dd/tests/_jest/helpers/mocks';
 import nock from 'nock';
 import path from 'path';
+import vm from 'vm';
 
 jest.mock('@dd/core/helpers/fs', () => {
     const original = jest.requireActual('@dd/core/helpers/fs');
@@ -74,7 +77,7 @@ describe('Injection Plugin Helpers', () => {
                 nonExistingDistantFile,
             ];
 
-            const contentsToInject: ReturnType<typeof Array<any>> = [];
+            const contentsToInject: ContentsToInject = [];
             await prepareInjections(mockLogger, items, contentsToInject);
             expect(contentsToInject).toEqual([
                 { type: 'code', position: InjectPosition.BEFORE, value: codeContent },
@@ -85,6 +88,52 @@ describe('Injection Plugin Helpers', () => {
             ]);
 
             expect(nockScope.isDone()).toBe(true);
+        });
+
+        test('Should replace the previous injections when called again', async () => {
+            const contentsToInject: ContentsToInject = [];
+            // Like a watch rebuild, or Vite environments sharing one plugin instance.
+            await prepareInjections(mockLogger, [code], contentsToInject);
+            await prepareInjections(mockLogger, [code], contentsToInject);
+            expect(contentsToInject).toEqual([
+                { type: 'code', position: InjectPosition.BEFORE, value: codeContent },
+            ]);
+        });
+    });
+
+    describe('prepareInjections with overlapping calls', () => {
+        test.each([
+            { description: 'the older call ends last', order: [1, 0], expected: ['v2', 'v2'] },
+            { description: 'the newer call ends last', order: [0, 1], expected: ['v1', 'v2'] },
+        ])('Should keep the latest contents when $description', async ({ order, expected }) => {
+            const contentsToInject: ContentsToInject = [];
+            const resolvers: Array<(value: string) => void> = [];
+            const item: ToInjectItem = {
+                type: 'code',
+                value: () => new Promise<string>((resolve) => resolvers.push(resolve)),
+            };
+            const calls = [
+                prepareInjections(mockLogger, [item], contentsToInject),
+                prepareInjections(mockLogger, [item], contentsToInject),
+            ];
+
+            const finish = async (index: number) => {
+                resolvers[index](`v${index + 1}`);
+                await calls[index];
+                return contentsToInject.map(({ value }) => value);
+            };
+            const afterFirst = await finish(order[0]);
+            const afterSecond = await finish(order[1]);
+            expect([...afterFirst, ...afterSecond]).toEqual(expected);
+        });
+    });
+
+    describe('getContentToInject', () => {
+        test('Should keep the code valid when it ends with a comment', () => {
+            const value = 'globalThis.injected = true; // The end';
+            const contents: ContentsToInject = [{ position: InjectPosition.BEFORE, value }];
+            const injected = getContentToInject(contents, InjectPosition.BEFORE);
+            expect(vm.runInNewContext(`${injected}\ninjected;`)).toBe(true);
         });
     });
 
