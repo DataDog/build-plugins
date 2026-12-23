@@ -2,6 +2,7 @@
 // This product includes software developed at Datadog (https://www.datadoghq.com/).
 // Copyright 2019-Present Datadog, Inc.
 
+import { formatCheckExistsErrors, partitionByCheckResult } from '@datadog/sourcemaps-shared';
 import { getDDEnvValue } from '@dd/core/helpers/env';
 import { getFile } from '@dd/core/helpers/fs';
 import {
@@ -212,27 +213,27 @@ const getDuplicateDebugIds = async (
 
     const checkTimer = log.time('check existing sourcemaps');
     try {
-        const { existingDebugIds, failures } = await getExistingDebugIds(debugIds, {
+        const checkResult = await getExistingDebugIds(debugIds, {
             apiKey,
             bundlerName: context.bundlerName,
             site: context.site,
             version: context.version,
         });
+        const { existingDebugIds, failures } = checkResult;
         log.debug(
             `Found ${green(`${existingDebugIds.size}/${debugIds.length}`)} debug IDs that already exist in Datadog.`,
         );
 
         if (failures.length > 0) {
-            // Batches hold unique debug IDs, but several sourcemaps can share one: count the maps.
-            const uncheckedDebugIds = new Set(failures.flatMap((failure) => failure.debugIds));
-            const uncheckedCount = debugIds.filter((debugId) =>
-                uncheckedDebugIds.has(debugId),
-            ).length;
-            const failureMessages = failures.map(({ error }) => error.message);
-            const uniqueFailureMessages = new Set(failureMessages);
-            const errorsSummary = [...uniqueFailureMessages].join(' | ');
+            // `debugIds` holds one entry per sourcemap, so this counts sourcemaps, not unique IDs.
+            const { unchecked } = partitionByCheckResult(
+                debugIds,
+                (debugId) => debugId,
+                checkResult,
+            );
+            const errorsSummary = formatCheckExistsErrors(failures);
             log.warn(
-                `Could not check ${uncheckedCount}/${debugIds.length} sourcemaps for existing copies, uploading them: ${errorsSummary}`,
+                `Could not check ${unchecked.length}/${debugIds.length} sourcemaps for existing copies, uploading them: ${errorsSummary}`,
             );
         }
 
