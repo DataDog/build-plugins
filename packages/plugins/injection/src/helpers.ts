@@ -22,6 +22,9 @@ const yellow = chalk.bold.yellow;
 
 const MAX_TIMEOUT_IN_MS = 5000;
 
+// Per contents, the last call to prepareInjections that started, and the last one that wrote.
+const preparations = new WeakMap<ContentsToInject, { started: number; written: number }>();
+
 export const processDistantFile = async (
     url: string,
     timeout: number = MAX_TIMEOUT_IN_MS,
@@ -88,7 +91,8 @@ export const getContentToInject = (
 
     const stringToInject = values
         // Wrapping it in order to avoid variable name collisions.
-        .map((value) => `(() => {${value}})();`)
+        // The new line keeps a trailing "//" comment from commenting out the closing.
+        .map((value) => `(() => {${value}\n})();`)
         .join('\n\n');
     return `${BEFORE_INJECTION}\n${stringToInject}\n${AFTER_INJECTION}`;
 };
@@ -124,6 +128,11 @@ export const prepareInjections = async (
     contentsToInject: ContentsToInject,
     cwd: string = process.cwd(),
 ) => {
+    const preparation = preparations.get(contentsToInject) ?? { started: 0, written: 0 };
+    preparations.set(contentsToInject, preparation);
+    preparation.started += 1;
+    const current = preparation.started;
+
     // Per-chunk functions receive the full ChunkInfo for the chunk they're injected into.
     const dynamicPerChunk = toInject.filter(isPerChunk).map((item) => {
         const userFn = item.value as (chunk?: ChunkInfo) => string;
@@ -138,6 +147,12 @@ export const prepareInjections = async (
             value: await resolveWithFallback(item, log, cwd),
         })),
     );
+
+    // A call that started later has already written its contents, don't overwrite them.
+    if (current < preparation.written) {
+        return;
+    }
+    preparation.written = current;
 
     const normalize = <T extends { position?: InjectPosition }>(item: T) => ({
         ...item,
